@@ -4,7 +4,6 @@ import os
 import signal
 import subprocess
 import sys
-from collections import Counter
 from contextlib import suppress
 from pathlib import Path
 from time import monotonic
@@ -39,10 +38,10 @@ class Evidence(BaseModel):
             return Outcome.SKIPPED
         if not self.collected:
             return Outcome.OTHER_FAILURE
-        expected = Counter(self.collected)
-        if Counter(self.completed) != expected:
+        expected = sorted(self.collected)
+        if sorted(self.completed) != expected:
             return Outcome.OTHER_FAILURE
-        if Counter(self.passed + self.failed_assertions) != expected:
+        if sorted(self.passed + self.failed_assertions) != expected:
             return Outcome.OTHER_FAILURE
         if self.failed_assertions and status == 1:
             return Outcome.ASSERTION_FAILED
