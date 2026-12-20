@@ -12,6 +12,7 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
     "noEmit": true
   },
   "include": ["agents/**/*.ts", "integrations/**/*.ts", "tests/**/*.ts"]

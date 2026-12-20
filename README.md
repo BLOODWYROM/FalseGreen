@@ -6,7 +6,7 @@ FalseGreen is a project for the WeMakeDevs Night Shift Hackathon 2026. Its goal
 is to find changes that slip past a passing Python test suite, generate regression
 tests for them, and report verified gaps overnight.
 
-## Milestone 2: comparison mutation testing
+## Milestone 3: mutation testing and Omega review
 
 FalseGreen now runs a selected pytest suite against a clean copy of a Python
 module, then changes one comparison at a time and reruns the suite. For example,
@@ -14,9 +14,10 @@ changing `price < limit` to `price <= limit` checks whether the suite distinguis
 the boundary. A survivor is a reason to investigate, **not a confirmed defect**:
 the change may be equivalent or the code may never run.
 
-The local CLI produces per-run reports without model or cloud credentials.
-Test generation, AI agents, overnight orchestration and the dashboard are not
-implemented.
+The Python CLI produces per-run reports without model or cloud credentials.
+An optional Omega team reviews one eligible survivor and proposes a structured
+case. It does not execute proposals, edit tests, verify a gap, schedule an
+overnight run or build a dashboard.
 
 ## Architecture
 
@@ -38,10 +39,12 @@ implemented.
    test and assertion to pass on the original and fail on the modification.
    A nonzero pytest exit code is not enough. See the [evidence contract](docs/verification.md)
    for the five verdicts, input requirements and precedence.
-6. **Orchestration (planned)** — `agents/` is reserved for TypeScript workflows
-   using Omega, and `integrations/` for external adapters. `tests/omega.contract.ts`
-   checks SDK/core agent type compatibility and memory store types without
-   creating agents, opening stores or calling a service.
+6. **Omega review** — `integrations/omega_reports.py` rechecks report evidence
+   with the engine. `agents/` uses the public Omega SDK, core workflow runner
+   and an in-memory Scout session. It combines the checkpoint saver from
+   [cookbook 39](https://docs.futureagi.com/docs/omega/cookbook/39-crash-safe-workflow/)
+   with the sequential, previous-only handoff from
+   [cookbook 46](https://docs.futureagi.com/docs/omega/cookbook/46-planner-solver-verifier-team/).
 
 ## Setup
 
@@ -112,6 +115,71 @@ text, tracebacks, environment values and stdout/stderr are not copied to reports
   Prefer focused test selections. Workers reject nested FalseGreen runs, so the
   engine's own orchestration tests are unsuitable as a mutation target suite.
 
+## Start and resume an Omega review
+
+Use the repository root, an active Python environment, and a trusted local
+checkout. Generate a report with the **unchanged** isolation test suite, or
+use the policy experiment above. Supply the 32-character ID printed between
+`runs/` and `/`, not a filesystem path.
+
+```sh
+python -m engine.runner --target engine/isolation.py --tests tests/test_isolation.py \
+  --max-mutants 10 --timeout 10 --budget 45 --retries 0
+```
+
+For live inference, set `OMEGA_API_KEY` in the environment using your secret
+manager. Set `OMEGA_BASE_URL` to a trusted HTTPS OpenAI-compatible API base
+(not the full `/chat/completions` endpoint) and `OMEGA_MODEL` to a Chat
+Completions model that accepts an output token limit and returns JSON. For
+example, with an OpenAI key already exported:
+
+```sh
+export OMEGA_BASE_URL=https://api.openai.com/v1
+export OMEGA_MODEL=gpt-4o-mini
+read -r REPORT_ID  # paste the Python run ID, then press Enter
+npm run omega:start -- "$REPORT_ID"
+```
+
+An empty eligible set returns `status=no-candidate` without requiring model
+settings or making a request. Otherwise this can incur provider charges.
+There is no production mock mode. The CLI prints a **new** `run_id` for the
+application. To exercise a controlled stop, use the following **instead of**
+the normal start above, then resume from another shell with the same checkout,
+Python environment and model settings:
+
+```sh
+npm run omega:start -- "$REPORT_ID" --pause-after-scout
+# In a fresh shell, after restoring the environment:
+read -r RUN_ID  # paste the application run_id, not the Python report ID
+npm run omega:resume -- "$RUN_ID"
+```
+
+- **Eligibility:** the adapter reads only `runs/<id>/{summary,mutations}.json`
+  (8 MB each, 10-second adapter timeout), rejects symlinks and checks the
+  completed baseline, current mutation identities, counts and final attempts.
+  Keep the original report, target and tests in place. Evidence is not signed;
+  use only trusted reports. A report describes the suite at the time it ran.
+- **Scout** ranks up to ten actual survivors from `engine/isolation.py`'s
+  `validate_selection` and `engine/policies.py`'s `ExecutionPolicy.should_retry`
+  and `ExecutionPolicy.execution_timeout`. It sees mutation metadata, including
+  operator changes, not source files or pytest output. Only a supplied ID is
+  accepted. The gap explanation is private to the run.
+- **Reviewer** has no memory or tools. Its only task input is the selected
+  function's static contract, signature and permitted test interface. Neither
+  Scout's rationale nor mutation metadata is forwarded. Responses are validated
+  as case data (`inputs`, `expected`) or an `insufficient` explanation, not code.
+- **Recovery:** read `.omega/<run_id>/state.json` locally for `decisions`,
+  `calls`, UTC `activity` and the actual Omega `checkpoint`. The owner-only
+  directory (0700) and file (0600) are ignored by Git. Checkpoints and validated
+  decisions are flushed and atomically renamed. Resume on the same host, one
+  process at a time. Omega continues from its saved graph boundary under the
+  same application ID; a completed Scout selection is not requested again.
+  An interrupted, unsaved request may incur another charge on explicit resume.
+- **Limits:** four sequential workflow steps, 70 seconds per workflow invocation,
+  one turn per agent, 512 output tokens and 30 seconds per call. No automatic
+  retries. Each agent may make at most two calls across restarts, including
+  one explicit retry. A normal successful review uses two calls total.
+
 ## Verify locally
 
 ```sh
@@ -120,7 +188,12 @@ pytest --cov --cov-report=term-missing --cov-report=xml
 ruff check engine tests
 ruff format --check engine tests
 npm run typecheck
+npm run test:omega
 ```
+
+The Omega tests use fresh Python reports and a test-only offline transport.
+They exercise process restart, interruption during review, input isolation,
+invalid evidence, private persistence and call limits without needing a key.
 
 The pytest command measures branch coverage and writes `coverage.xml` locally.
 SonarQube Cloud is the planned quality gate. This milestone does not upload

@@ -9,7 +9,10 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "omega:start": "node agents/cli.ts start",
+    "omega:resume": "node agents/cli.ts resume",
+    "test:omega": "node --test tests/omega.test.ts"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.8.0",
