@@ -3,7 +3,7 @@ from time import monotonic
 
 import pytest
 
-from engine.executor import WORKER_FLAG, Attempt, execute
+from engine.executor import WORKER_FLAG, Attempt, Evidence, execute
 from engine.isolation import snapshot
 from engine.policies import ExecutionPolicy
 from engine.verification import Outcome
@@ -18,6 +18,31 @@ def run(project: Path, suite: str, **limits: float) -> list[Attempt]:
     policy = ExecutionPolicy.model_validate({"max_retries": 0, **limits})
     with snapshot(project, TARGET, TESTS) as source:
         return execute(source, TARGET, TESTS, policy, deadline=monotonic() + 15)
+
+
+@pytest.mark.parametrize(
+    "collected, completed, expected",
+    [
+        ((), (), Outcome.OTHER_FAILURE),
+        (("a", "b"), ("a",), Outcome.OTHER_FAILURE),
+        (("a", "a", "b"), ("b", "a", "a"), Outcome.PASSED),
+        (("a", "a", "b"), ("a", "b", "b"), Outcome.OTHER_FAILURE),
+    ],
+)
+def test_pass_requires_nonempty_collection_and_matching_completion_counts(
+    collected: tuple[str, ...], completed: tuple[str, ...], expected: Outcome
+) -> None:
+    evidence = Evidence(
+        collected=collected,
+        completed=completed,
+        passed=collected,
+        failed_assertions=(),
+        skipped=(),
+        errors=(),
+        collection_errors=(),
+        target_imported=True,
+    )
+    assert evidence.classify(status=0) is expected
 
 
 def test_assertion_and_pass_evidence_are_collected_without_console_output(tmp_path: Path) -> None:

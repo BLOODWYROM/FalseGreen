@@ -37,8 +37,10 @@ class Evidence(BaseModel):
             return Outcome.ERROR
         if self.skipped:
             return Outcome.SKIPPED
+        if not self.collected:
+            return Outcome.OTHER_FAILURE
         expected = Counter(self.collected)
-        if not expected or Counter(self.completed) != expected:
+        if Counter(self.completed) != expected:
             return Outcome.OTHER_FAILURE
         if Counter(self.passed + self.failed_assertions) != expected:
             return Outcome.OTHER_FAILURE
