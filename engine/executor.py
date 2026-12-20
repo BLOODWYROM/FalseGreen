@@ -19,6 +19,19 @@ WORKER_FLAG = "FALSEGREEN_PYTEST_WORKER"
 _WORKER = Path(__file__).with_name("_pytest_worker.py").resolve()
 
 
+def _same_test_ids(expected: tuple[str, ...], observed: tuple[str, ...]) -> bool:
+    if len(expected) != len(observed):
+        return False
+    remaining: dict[str, int] = {}
+    for node_id in expected:
+        remaining[node_id] = remaining.get(node_id, 0) + 1
+    for node_id in observed:
+        if not remaining.get(node_id):
+            return False
+        remaining[node_id] -= 1
+    return True
+
+
 class Evidence(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -38,10 +51,9 @@ class Evidence(BaseModel):
             return Outcome.SKIPPED
         if not self.collected:
             return Outcome.OTHER_FAILURE
-        expected = sorted(self.collected)
-        if sorted(self.completed) != expected:
+        if not _same_test_ids(self.collected, self.completed):
             return Outcome.OTHER_FAILURE
-        if sorted(self.passed + self.failed_assertions) != expected:
+        if not _same_test_ids(self.collected, self.passed + self.failed_assertions):
             return Outcome.OTHER_FAILURE
         if self.failed_assertions and status == 1:
             return Outcome.ASSERTION_FAILED
@@ -77,7 +89,7 @@ def _attempt(project: Path, target: Path, tests: Path, timeout: float) -> Attemp
         "TMPDIR": str(project.parent),
         "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.defpath)),
     }
-    command = [sys.executable, "-I", "-B", str(_WORKER), str(target), str(tests), str(result)]
+    command = [sys.executable, "-I", "-B", str(_WORKER), str(target), str(tests)]
     started = monotonic()
     timed_out = False
     with subprocess.Popen(

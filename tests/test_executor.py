@@ -45,6 +45,31 @@ def test_pass_requires_nonempty_collection_and_matching_completion_counts(
     assert evidence.classify(status=0) is expected
 
 
+@pytest.mark.parametrize(
+    "passed, failed, expected",
+    [
+        (("b", "a"), ("a",), Outcome.ASSERTION_FAILED),
+        (("a", "b"), ("b",), Outcome.OTHER_FAILURE),
+        (("a",), ("b",), Outcome.OTHER_FAILURE),
+        (("a", "a"), ("c",), Outcome.OTHER_FAILURE),
+    ],
+)
+def test_combined_pass_and_failure_counts_must_match_collection(
+    passed: tuple[str, ...], failed: tuple[str, ...], expected: Outcome
+) -> None:
+    evidence = Evidence(
+        collected=("a", "a", "b"),
+        completed=("b", "a", "a"),
+        passed=passed,
+        failed_assertions=failed,
+        skipped=(),
+        errors=(),
+        collection_errors=(),
+        target_imported=True,
+    )
+    assert evidence.classify(status=1) is expected
+
+
 def test_assertion_and_pass_evidence_are_collected_without_console_output(tmp_path: Path) -> None:
     (attempt,) = run(tmp_path, "def test_one(): assert True\ndef test_two(): assert 1 == 2\n")
     assert attempt.outcome is Outcome.ASSERTION_FAILED

@@ -82,22 +82,44 @@ class Recorder:
             self.passed.append(node)
 
 
-def main(target: Path, tests: Path, output: Path) -> int:
+def _project_path(root: Path, path: Path) -> Path:
+    if path.is_absolute() or ".." in path.parts or not path.parts:
+        raise ValueError("expected a project-relative path")
+    resolved = (root / path).resolve(strict=True)
+    if not resolved.is_relative_to(root) or "::" in str(resolved):
+        raise ValueError("expected a path inside the project")
+    return resolved
+
+
+def main(target: Path, tests: Path) -> int:
     root = Path.cwd()
+    try:
+        target = _project_path(root, target)
+        tests = _project_path(root, tests)
+        if not target.is_file() or target.suffix != ".py":
+            return pytest.ExitCode.USAGE_ERROR
+        if not tests.is_dir() and not (tests.is_file() and tests.suffix == ".py"):
+            return pytest.ExitCode.USAGE_ERROR
+    except (OSError, ValueError):
+        return pytest.ExitCode.USAGE_ERROR
+
     sys.path.insert(0, str(root))
     recorder = Recorder()
     status = pytest.main(
         ["--confcutdir=.", "-p", "no:cacheprovider", "-s", "-q", "--", str(tests)],
         plugins=[recorder],
     )
-    parts = target.with_suffix("").parts
+    parts = target.relative_to(root).with_suffix("").parts
     name = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
     module = sys.modules.get(name)
     origin = getattr(module, "__file__", None)
-    imported = bool(origin and Path(origin).resolve() == root / target)
-    output.write_text(json.dumps({**vars(recorder), "target_imported": imported}))
+    imported = bool(origin and Path(origin).resolve() == target)
+    with (root.parent / "evidence.json").open("x", encoding="utf-8") as output:
+        json.dump({**vars(recorder), "target_imported": imported}, output)
     return int(status)
 
 
 if __name__ == "__main__":
-    sys.exit(main(*(Path(arg) for arg in sys.argv[1:])))
+    if len(sys.argv) != 3:
+        sys.exit(pytest.ExitCode.USAGE_ERROR)
+    sys.exit(main(Path(sys.argv[1]), Path(sys.argv[2])))
