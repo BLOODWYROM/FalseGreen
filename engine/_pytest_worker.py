@@ -1,0 +1,103 @@
+"""Standalone pytest hook plugin, launched with -I outside the selected package."""
+
+import ast
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def _node_id(node: str) -> str:
+    # Parametrization IDs can include arbitrary fixture input. Keep identity, not values.
+    name, separator, params = node.partition("[")
+    if not separator:
+        return name
+    return f"{name}[{hashlib.sha256(params.encode()).hexdigest()[:16]}]"
+
+
+def _test_assertion(item: pytest.Item, call: pytest.CallInfo[None]) -> bool:
+    error = call.excinfo
+    if call.when != "call" or error is None:
+        return False
+    test_code = getattr(getattr(item, "obj", None), "__code__", None)
+    # A missing exception and a mismatched expectation have different pytest
+    # traceback tails. Require the context manager to exit directly in the test.
+    frames = [entry.frame.raw.f_code for entry in error.traceback[-3:]]
+    if error.type is pytest.raises.Exception:
+        return (
+            len(frames) == 3
+            and frames[0] is test_code
+            and frames[1] is pytest.RaisesExc.__exit__.__code__
+            and frames[2] is pytest.fail.__call__.__code__
+        )
+    if error.type is not AssertionError:
+        return False
+    if len(frames) >= 2 and frames[-1] is pytest.RaisesExc.__exit__.__code__:
+        return frames[-2] is test_code
+    last = error.traceback[-1]
+    if last.frame.raw.f_code is not test_code:
+        return False  # includes AssertionError raised inside the implementation or a helper
+    tree = ast.parse(item.path.read_bytes())
+    return any(
+        isinstance(node, ast.Assert) and node.lineno == last.lineno + 1 for node in ast.walk(tree)
+    )
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.collected: list[str] = []
+        self.passed: list[str] = []
+        self.failed_assertions: list[str] = []
+        self.skipped: list[str] = []
+        self.errors: list[str] = []
+        self.collection_errors: list[str] = []
+        self.completed: list[str] = []
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        self.collected = [_node_id(item.nodeid) for item in session.items]
+
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        if report.failed:
+            self.collection_errors.append(_node_id(report.nodeid))
+        elif report.skipped:
+            self.skipped.append(_node_id(report.nodeid))
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo[None]) -> None:
+        if _test_assertion(item, call):
+            self.failed_assertions.append(_node_id(item.nodeid))
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        node = _node_id(report.nodeid)
+        if report.when == "teardown":
+            self.completed.append(node)
+        if report.skipped or hasattr(report, "wasxfail"):
+            self.skipped.append(node)
+        elif report.failed:
+            if report.when != "call" or node not in self.failed_assertions:
+                self.errors.append(node)
+        elif report.when == "call":
+            self.passed.append(node)
+
+
+def main(target: Path, tests: Path, output: Path) -> int:
+    root = Path.cwd()
+    sys.path.insert(0, str(root))
+    recorder = Recorder()
+    status = pytest.main(
+        ["--confcutdir=.", "-p", "no:cacheprovider", "-s", "-q", "--", str(tests)],
+        plugins=[recorder],
+    )
+    parts = target.with_suffix("").parts
+    name = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+    module = sys.modules.get(name)
+    origin = getattr(module, "__file__", None)
+    imported = bool(origin and Path(origin).resolve() == root / target)
+    output.write_text(json.dumps({**vars(recorder), "target_imported": imported}))
+    return int(status)
+
+
+if __name__ == "__main__":
+    sys.exit(main(*(Path(arg) for arg in sys.argv[1:])))
