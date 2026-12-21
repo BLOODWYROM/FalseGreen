@@ -13,14 +13,30 @@ type Code = typeof providerCodes[number] | "unknown" | "request_failed" | "timeo
 type Stage = "provider_http" | "provider_transport" | "model_response" | "scout_selection"
   | "reviewer_proposal" | "checkpoint" | "workflow" | "configuration" | "input";
 
+export type ProposalIssue = "unsupported_function" | "not_object" | "invalid_kind"
+  | "missing_inputs" | "missing_expected" | "missing_reason" | "unexpected_fields"
+  | "invalid_reason" | "inputs_not_array" | "input_count" | "target_path" | "test_path"
+  | "selection_expected" | "retry_limit" | "outcome_name" | "retries_used" | "retry_expected"
+  | "timeout_limit" | "remaining_seconds" | "timeout_expected" | "missing_review" | "noncanonical_review";
+
 export class Diagnostic extends Error {
   readonly detail: string;
   agent?: "scout" | "reviewer";
 
-  constructor(stage: Stage, code: Code, status?: number) {
-    const detail = `stage=${stage} code=${code}` + (status === undefined ? "" : ` status=${status}`);
+  constructor(stage: Stage, code: Code, status?: number, issue?: ProposalIssue) {
+    const detail = `stage=${stage} code=${code}` + (status === undefined ? "" : ` status=${status}`)
+      + (issue === undefined ? "" : ` reason=${issue}`);
     super(detail);
     this.detail = detail;
+  }
+}
+
+export class ProposalError extends Diagnostic {
+  readonly issue: ProposalIssue;
+
+  constructor(issue: ProposalIssue) {
+    super("reviewer_proposal", "invalid_proposal", undefined, issue);
+    this.issue = issue;
   }
 }
 

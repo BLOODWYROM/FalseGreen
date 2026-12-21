@@ -19,7 +19,11 @@ globalThis.fetch = async (_url, init) => {
   const answer = scout ? {
     mutation_id: process.env.SCENARIO === "unknown" ? "invalid" : JSON.parse(messages[1].content)[0].mutation_id,
     gap: "SCOUT_PRIVATE Check a distinct test file, not just a directory.",
-  } : { kind: "case", inputs: ["demo.py", "tests/test_demo.py"], expected: "accepted" };
+  } : scenario === "insufficient" ? { kind: "insufficient", reason: "REVIEWER_PRIVATE" } : {
+    kind: "case", inputs: ["demo.py", scenario === "directory" ? "tests"
+      : scenario === "same-target" ? "demo.py" : "tests/test_demo.py"],
+    expected: scenario === "wrong-expectation" || scenario === "same-target" ? "ValueError" : "accepted",
+  };
   let content = JSON.stringify(answer);
   if (scenario === "invalid-json") content = `not json ${secret}`;
   if (!scout && scenario === "invalid-case") content = JSON.stringify({ kind: "case", expected: secret });

@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "omega:start": "node agents/cli.ts start",
     "omega:resume": "node agents/cli.ts resume",
-    "test:omega": "node --test tests/omega.test.ts"
+    "omega:repair": "node agents/cli.ts repair",
+    "test:omega": "node --test tests/omega.test.ts tests/author.test.ts"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.8.0",

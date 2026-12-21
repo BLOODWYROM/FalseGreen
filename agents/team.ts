@@ -3,7 +3,7 @@ import {
 } from "@future-agi/omega-core";
 import { InMemoryMemoryStore } from "@future-agi/omega-memory";
 import { agent, createOmega } from "@future-agi/omega-sdk";
-import { brief, proposal, selection, type Candidate } from "./contracts.ts";
+import { brief, checkpointBrief, proposal, selection, type Candidate } from "./contracts.ts";
 import { Diagnostic, httpFailure } from "./diagnostics.ts";
 
 const model = "falsegreen";
@@ -11,6 +11,16 @@ const scout = agent({
   name: "Scout", model, tools: [], memory: "session",
   instructions: "Choose the highest-priority test gap among the supplied surviving comparison mutations. Prefer meaningful, testable boundaries. A survivor is not proof of a defect. Return only JSON: {\"mutation_id\":\"one supplied ID\",\"gap\":\"brief rationale\"}.",
 });
+const reviewerInstructions = `Use only the supplied public signature, contract and testInterface.
+Propose one boundary case within the permitted fixture, not every input the function can handle.
+Return one JSON object, with exactly one of these two sets of fields:
+- "kind": "case", "inputs": a nonempty positional JSON array, "expected": the single JSON value specified by testInterface.
+- "kind": "insufficient", "reason": a nonblank string of at most 500 characters, if no supported case can be justified.
+For a case, use the exact array length, order, types, spelling and allowed values in testInterface.
+Do not use named arguments, wrap expected in an object, add explanations or extra fields, or output code or Markdown.`;
+
+// Omega fingerprints the whole agent spec. Keep this graph marker stable for saved
+// workflows. The provider adapter replaces it with reviewerInstructions before inference.
 const reviewer = agent({
   name: "Reviewer", model, tools: [], memory: false,
   instructions: "Use only the public contract, signature and permitted interface. Propose a boundary regression case as JSON {\"kind\":\"case\",\"inputs\":[],\"expected\":...} or {\"kind\":\"insufficient\",\"reason\":\"why\"}. No code or markdown.",
@@ -60,14 +70,18 @@ function liveProvider() {
   });
 }
 
-function checkReviewerInput(request: ModelRequest, selected: Decisions["scout"]) {
+function reviewerRequest(request: ModelRequest, selected: Decisions["scout"]): ModelRequest {
   // Fail closed if a change to handoffs or memory would reveal anything else.
   const [system, user] = request.messages;
   if (!selected || request.messages.length !== 2 || system?.role !== "system"
     || system.content !== reviewer.spec.instructions || user?.role !== "user"
-    || user.content !== brief(selected.candidate)) {
+    || user.content !== checkpointBrief(selected.candidate)) {
     throw new Diagnostic("workflow", "invalid_context");
   }
+  return { ...request, messages: [
+    { ...system, content: reviewerInstructions },
+    { ...user, content: brief(selected.candidate) },
+  ] };
 }
 
 async function answer(live: ModelProvider, request: ModelRequest) {
@@ -96,6 +110,26 @@ function modelFailure(role: keyof Decisions, error: unknown) {
     : new Diagnostic("reviewer_proposal", "invalid_proposal");
 }
 
+// A separate, memory-free request. Only the public fixture categories constrain
+// the choice; no prior messages, expected value, Scout data or outcomes are sent.
+export async function independentReview(candidate: Candidate, categories: string[], charge: () => void) {
+  const live = liveProvider();
+  const request: ModelRequest = {
+    agent: reviewer.spec, tools: [], modalities: ["text"],
+    messages: [
+      { role: "system", content: reviewerInstructions },
+      { role: "user", content: JSON.stringify({ ...JSON.parse(brief(candidate)),
+        scope: "Choose only from these fixture categories or return insufficient.", categories }) },
+    ],
+  };
+  charge();
+  try {
+    return proposal(await answer(live, request), candidate);
+  } catch (error) {
+    throw modelFailure("reviewer", error);
+  }
+}
+
 export function createTeam(
   rows: Candidate[], decisions: Decisions,
   record: (role: keyof Decisions, event: "calling" | "completed" | Diagnostic) => void,
@@ -107,12 +141,12 @@ export function createTeam(
       const role = request.agent.id;
       if (role !== "scout" && role !== "reviewer") throw new Error("Unexpected role");
       const selected = decisions.scout;
-      if (role === "reviewer") checkReviewerInput(request, selected);
+      const task = role === "reviewer" ? reviewerRequest(request, selected) : request;
       // A process may die after saving the decision but before Omega commits its superstep.
       if (!decisions[role]) {
         record(role, "calling");
         try {
-          const text = await answer(live, request);
+          const text = await answer(live, task);
           if (role === "scout") decisions.scout = selection(text, rows);
           else decisions.reviewer = proposal(text, selected!.candidate);
         } catch (error) {
@@ -123,7 +157,7 @@ export function createTeam(
         record(role, "completed");
       }
       // Project the choice onto a fresh, static contract. Never forward Scout text or metadata.
-      return { content: role === "scout" ? brief(decisions.scout!.candidate) : JSON.stringify(decisions.reviewer) };
+      return { content: role === "scout" ? checkpointBrief(decisions.scout!.candidate) : JSON.stringify(decisions.reviewer) };
     },
   };
   const app = createOmega({ agents, providers: [provider], memory: new InMemoryMemoryStore(), maxTurns: 1 });

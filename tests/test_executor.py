@@ -185,6 +185,21 @@ def test_env(arg):
     assert not (tmp_path / "side_effect").exists()
 
 
+def test_generated_selection_must_be_a_file(tmp_path: Path) -> None:
+    (tmp_path / TARGET).touch()
+    (tmp_path / TESTS).touch()
+    (tmp_path / "suite").mkdir()
+    with pytest.raises(ValueError, match="generated Python test file"):
+        execute(
+            tmp_path,
+            TARGET,
+            TESTS,
+            ExecutionPolicy(),
+            deadline=monotonic() + 10,
+            generated=Path("suite"),
+        )
+
+
 def test_nested_execution_is_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(WORKER_FLAG, "1")
     with pytest.raises(RuntimeError, match="recursive"):

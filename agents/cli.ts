@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { AgentWorkflowRunner } from "@future-agi/omega-core";
-import { candidates } from "./contracts.ts";
+import { reviewReport } from "./contracts.ts";
+import { repair } from "./repair.ts";
 import { Diagnostic } from "./diagnostics.ts";
 import { claim, directory, restore, save, type State } from "./storage.ts";
 import { createTeam, scoutStep, team } from "./team.ts";
@@ -34,7 +35,9 @@ async function execute(dir: string, state: State, pause: boolean) {
   state.status = "running";
   save(dir, state, checkpoint ? "resume" : "start");
   const runner = new AgentWorkflowRunner({
-    ...app, maxConcurrency: 1, maxSupersteps: 4,
+    // A failed step consumes a round. On explicit resume the four-node graph still
+    // needs its output step; the persisted two-call limit per agent never resets.
+    ...app, maxConcurrency: 1, maxSupersteps: 4, superstepBudget: "per-invocation",
     ...(pause ? { breakpoints: { after: [scoutStep] } } : {}),
     onCheckpoint(snapshot) {
       state.checkpoint = snapshot;
@@ -55,20 +58,37 @@ async function execute(dir: string, state: State, pause: boolean) {
 
 async function main() {
   const [action, id, flag, ...extra] = process.argv.slice(2);
+  if (action === "repair" && id) {
+    const args = process.argv.slice(4);
+    const alternative = args.at(-1) === "--alternative";
+    if (alternative) args.pop();
+    if (!args.length) return repair(id, undefined, alternative);
+    if (args.length === 2 && args[0] === "--author" && args[1] === "tirion") {
+      return repair(id, { mode: "tirion" }, alternative);
+    }
+    throw new Diagnostic("input", "failed");
+  }
   const start = action === "start";
   const validFlag = flag === undefined || (start && flag === "--pause-after-scout");
   if ((!start && action !== "resume") || !id || extra.length || !validFlag) {
     throw new Diagnostic("input", "failed");
   }
   const runId = start ? randomBytes(16).toString("hex") : id;
-  const rows = start ? candidates(id) : [];
+  const report = start ? reviewReport(id) : undefined;
   const dir = directory(runId, start);
   const release = claim(dir);
   try {
-    const state: State = start ? {
-      runId, report: id, rows, decisions: {}, calls: { scout: 0, reviewer: 0 }, activity: [], status: "running",
+    const state: State = report ? {
+      runId, report: id, rows: report.rows, reportDigest: report.digest,
+      decisions: {}, calls: { scout: 0, reviewer: 0 }, activity: [], status: "running",
     } : restore(dir, runId);
-    if (!start && !isDeepStrictEqual(candidates(state.report), state.rows)) throw new Error("Report changed");
+    if (!start) {
+      const current = reviewReport(state.report);
+      if (!isDeepStrictEqual(current.rows, state.rows)
+          || (state.reportDigest !== undefined && current.digest !== state.reportDigest)) {
+        throw new Error("Report changed");
+      }
+    }
     console.log(`run_id=${runId}`);
     if (state.status !== "succeeded" && state.status !== "no-candidate") {
       await execute(dir, state, flag !== undefined);

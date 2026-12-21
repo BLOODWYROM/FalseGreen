@@ -1,5 +1,6 @@
 """Reduce a local engine report to independently checked survivor metadata for Scout."""
 
+import hashlib
 import json
 import re
 import sys
@@ -52,8 +53,12 @@ def checked_report(run_id: str) -> tuple[dict, list[dict], Attempt]:
     return summary, rows, baseline
 
 
-def survivors(run_id: str) -> list[dict]:
-    summary, rows, baseline = checked_report(run_id)
+def report_digest(summary: dict, rows: list[dict]) -> str:
+    evidence = json.dumps([summary, rows], sort_keys=True, allow_nan=False).encode()
+    return hashlib.sha256(evidence).hexdigest()
+
+
+def checked_survivors(summary: dict, rows: list[dict], baseline: Attempt) -> list[dict]:
     target = Path(summary["target"])
     if target.as_posix() not in {"engine/policies.py", "engine/isolation.py"}:
         return []
@@ -84,5 +89,14 @@ def survivors(run_id: str) -> list[dict]:
     return candidates
 
 
+def survivors(run_id: str) -> list[dict]:
+    return checked_survivors(*checked_report(run_id))
+
+
 if __name__ == "__main__":
-    print(json.dumps(survivors(sys.argv[1])))
+    summary, rows, baseline = checked_report(sys.argv[1])
+    candidates = checked_survivors(summary, rows, baseline)
+    if sys.argv[2:] == ["--identity"]:
+        print(json.dumps({"digest": report_digest(summary, rows), "rows": candidates}))
+    else:
+        print(json.dumps(candidates))

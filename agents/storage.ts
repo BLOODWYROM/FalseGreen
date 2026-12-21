@@ -12,6 +12,7 @@ import { Diagnostic } from "./diagnostics.ts";
 export type State = {
   runId: string;
   report: string;
+  reportDigest?: string;
   rows: Candidate[];
   decisions: Decisions;
   calls: { scout: number; reviewer: number };
@@ -66,11 +67,35 @@ export function restore(dir: string, runId: string): State {
   }
 }
 
+export function alternativeDirectory(dir: string) {
+  const path = join(dir, "alternative");
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  privateDirectory(path);
+  return path;
+}
+
+export function readPrivate(dir: string, name: "state.json" | "review.json" | "repair.json" | "repair-tirion.json" | "repair-scripted.json"): unknown {
+  const path = join(dir, name);
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info) return undefined;
+  if (!info.isFile() || info.uid !== process.getuid?.() || info.size > 2_000_000 || (info.mode & 0o077)) {
+    throw new Error("Invalid state");
+  }
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+export function reportDirectory(runId: string) {
+  if (!/^[0-9a-f]{32}$/.test(runId)) throw new Error("Invalid application ID");
+  mkdirSync("reports", { recursive: true, mode: 0o700 });
+  if (!lstatSync("reports").isDirectory()) throw new Error("Invalid report directory");
+  const dir = join("reports", runId);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  privateDirectory(dir);
+  return dir;
+}
+
 function readState(dir: string, runId: string): State {
-  const path = join(dir, "state.json");
-  const info = lstatSync(path);
-  if (!info.isFile() || info.size > 2_000_000 || (info.mode & 0o077)) throw new Error("Invalid state");
-  const state: State = JSON.parse(readFileSync(path, "utf8"));
+  const state = readPrivate(dir, "state.json") as State;
   if (state.runId !== runId || (state.status !== "no-candidate" && !state.checkpoint?.graphFingerprint)) {
     throw new Error("Invalid checkpoint");
   }
@@ -81,22 +106,22 @@ function readState(dir: string, runId: string): State {
 export function save(dir: string, state: State, event: string) {
   state.activity.push({ utc: new Date().toISOString(), event });
   try {
-    writeState(dir, state);
+    writeAtomic(dir, "state.json", JSON.stringify(state, null, 2));
   } catch {
     throw new Diagnostic("checkpoint", "write_failed");
   }
 }
 
-function writeState(dir: string, state: State) {
+export function writeAtomic(dir: string, name: string, contents: string) {
   const tmp = join(dir, `${randomUUID()}.tmp`);
   const file = openSync(tmp, "wx", 0o600);
   try {
-    writeFileSync(file, JSON.stringify(state, null, 2));
+    writeFileSync(file, contents);
     fsyncSync(file);
   } finally {
     closeSync(file);
   }
-  renameSync(tmp, join(dir, "state.json"));
+  renameSync(tmp, join(dir, name));
   const folder = openSync(dir, "r");
   try {
     fsyncSync(folder);

@@ -175,10 +175,116 @@ npm run omega:resume -- "$RUN_ID"
   process at a time. Omega continues from its saved graph boundary under the
   same application ID; a completed Scout selection is not requested again.
   An interrupted, unsaved request may incur another charge on explicit resume.
-- **Limits:** four sequential workflow steps, 70 seconds per workflow invocation,
+- **Validation:** `stage=reviewer_proposal code=invalid_proposal` includes a fixed
+  `reason` such as `input_count`, `test_path` or `retry_expected`. The diagnostic
+  does not quote the model response. A rejected case is never executed.
+- **Limits:** four sequential workflow steps per invocation, 70 seconds per invocation,
   one turn per agent, 512 output tokens and 30 seconds per call. No automatic
   retries. Each agent may make at most two calls across restarts, including
   one explicit retry. A normal successful review uses two calls total.
+
+## Verify a completed review locally
+
+From the same trusted checkout with the Python environment active, use the
+**application** `run_id` from `omega:start`, not the Python report ID:
+
+```sh
+npm run omega:repair -- <application_run_id>
+```
+
+Replace the placeholder with the 32-character ID. No model settings or model
+calls are required. This command uses fixed local pytest templates for the three
+supported functions, not live Tirion generation. It does not install a test or
+modify the application checkpoint, original report, or target. The Python
+verifier runs the existing, generated-only and combined suites on original and
+mutated copies. Only the intended assertion may fail on the mutation. The same
+trusted-code limitations as the mutation runner apply.
+
+Repeat the command to recover. Owner-only `.omega/<run_id>/repair.json` records
+validation, preparation, verification and completion. A finished verification
+can be republished without running pytest again. A disrupted six-run verification
+restarts as a unit. Reuse requires matching decisions, report evidence, template
+and Python snapshot. Older application states without a report digest can check
+only the original survivor metadata and report consistency until first repair.
+
+Read `reports/<run_id>/repair.json` or `repair.md` for the verdict, timestamps
+and actual matrix. `NO_CANDIDATE` means no eligible survivor or an insufficient
+proposal. A completed negative verdict is a result, not a CLI failure. Rejected
+requests exit nonzero and, when storage is available, write separate
+`rejection.json` and `rejection.md` without replacing a completed report.
+
+### Optional supervised Tirion author
+
+Only from a separate, authorized terminal in the trusted checkout, with the
+Python environment active and Tirion installed and signed in, run:
+
+```sh
+read -r RUN_ID  # paste the completed application run ID, then press Enter
+npm run omega:repair -- "$RUN_ID" --author tirion
+```
+
+Without `--author tirion` the reviewed local template remains the default.
+The opt-in command may incur provider charges. Omega Core's stdio worker runtime
+starts the installed `tirion` executable in a new empty temporary directory.
+It sends a public contract, the validated case and the permitted pytest interface
+on stdin. No project copy, mutation, checkpoint, Scout rationale or provider key
+is passed. The local sandbox forwards the normal home, PATH, temporary directory
+and optional `TIRION_HOME`, not arbitrary environment variables. Tirion must be
+able to authenticate normally from that directory. Tools and subagents are
+disabled; approval requests fail rather than being approved unattended. The
+worker runs locally, not inside a VM: use a trusted executable and configuration.
+
+Each attempt has a 90-second Tirion timeout and 95-second supervisor limit.
+Only plain Python stdout (4096 bytes maximum) is accepted. Workspace changes,
+excess output, worker errors and timeouts stop the run. Invalid tests can get
+one revision; attempts are charged before launch, at most two across restarts.
+There is no template fallback. Only a test that passes the restricted Python
+AST grammar and matches the exact case proceeds to pytest.
+
+Three complete six-run matrices must agree to verify. Each worker test execution
+has a 10-second timeout, each matrix a 90-second outer limit. Rerun the same
+command to recover the validated test and completed combinations; a combination
+interrupted before its receipt was saved may repeat. Private test source and
+execution evidence stay under `.omega/<run_id>/repair-tirion*.json`. Sanitized
+results are `reports/<run_id>/repair-tirion.{json,md}` or
+`rejection-tirion.{json,md}`. They are distinct from template results and the
+`scripted` worker used only by the offline test harness. No authored test is
+installed into the project.
+
+### Request one independent selection case
+
+A valid test that passes on both versions is **INCONCLUSIVE**, not a verified
+repair. The reports now name the public fixture category (individual Python test
+file, Python test suite directory or same module as target). When every run
+passed with consistent collection and assertion evidence, you may explicitly
+request a different documented selection category. Use the same run ID and
+author mode as the completed primary verification:
+
+```sh
+# Supervised author, with model settings and Tirion authorization available:
+npm run omega:repair -- "$RUN_ID" --author tirion --alternative
+cat "reports/$RUN_ID/repair-tirion-alternative.md"
+
+# For a template primary instead:
+npm run omega:repair -- "$RUN_ID" --alternative
+cat "reports/$RUN_ID/repair-alternative.md"
+```
+
+This opt-in step may incur provider charges. The independent Reviewer sees only
+public contract information and eligible fixture categories, not previous
+answers or verification outcomes. It must choose a new category or return
+`insufficient`. Repeated categories are rejected, even with a changed expected
+value. The second case uses the remaining Reviewer call and, in supervised mode,
+the remaining author attempt. There is no additional revision or automatic retry.
+A prior retry that exhausted either required budget prevents a new call. A lost
+response after dispatch still consumes the reservation.
+
+The primary verdict stays unchanged. Alternative decisions and verification
+receipts live separately under `.omega/<run_id>/alternative/`. Repeat the same
+command to recover saved work; a stale snapshot, incomplete evidence, an error
+or a timeout does not qualify for another case. An ineffective second case is
+also **INCONCLUSIVE**. Rejected attempts have separate `rejection*-alternative`
+reports. Use a fresh review after changing the Python snapshot.
 
 ## Verify locally
 

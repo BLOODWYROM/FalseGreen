@@ -3,6 +3,7 @@
 import ast
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -82,6 +83,23 @@ class Recorder:
             self.passed.append(node)
 
 
+class AssertionObserver:
+    """Observe only direct assertions in the separately validated regression file."""
+
+    def __init__(self, generated: Path) -> None:
+        self.generated = generated
+        self.sites: list[dict[str, str]] = []
+
+    def pytest_assertion_pass(self, item: pytest.Item, lineno: int) -> None:
+        if item.path == self.generated:
+            self.sites.append({"node_id": _node_id(item.nodeid), "assertion_id": str(lineno)})
+
+    def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo[None]) -> None:
+        if item.path == self.generated and call.excinfo and _test_assertion(item, call):
+            line = call.excinfo.traceback[-1].lineno + 1
+            self.sites.append({"node_id": _node_id(item.nodeid), "assertion_id": str(line)})
+
+
 def _project_path(root: Path, path: Path) -> Path:
     if path.is_absolute() or ".." in path.parts or not path.parts:
         raise ValueError("expected a project-relative path")
@@ -100,22 +118,37 @@ def main(target: Path, tests: Path) -> int:
             return pytest.ExitCode.USAGE_ERROR
         if not tests.is_dir() and not (tests.is_file() and tests.suffix == ".py"):
             return pytest.ExitCode.USAGE_ERROR
+        generated = None
+        if "FALSEGREEN_GENERATED" in os.environ:
+            generated = _project_path(root, Path(os.environ["FALSEGREEN_GENERATED"]))
+            if generated == target or not generated.is_file() or generated.suffix != ".py":
+                return pytest.ExitCode.USAGE_ERROR
     except (OSError, ValueError):
         return pytest.ExitCode.USAGE_ERROR
 
     sys.path.insert(0, str(root))
     recorder = Recorder()
-    status = pytest.main(
-        ["--confcutdir=.", "-p", "no:cacheprovider", "-s", "-q", "--", str(tests)],
-        plugins=[recorder],
-    )
+    plugins: list[object] = [recorder]
+    options = ["--confcutdir=.", "-p", "no:cacheprovider", "-s", "-q"]
+    paths = [str(tests)]
+    observer = None
+    if generated is not None:
+        observer = AssertionObserver(generated)
+        plugins.append(observer)
+        options.extend(["-o", "enable_assertion_pass_hook=true"])
+        if tests != generated:
+            paths.append(str(generated))
+    status = pytest.main([*options, "--", *paths], plugins=plugins)
     parts = target.relative_to(root).with_suffix("").parts
     name = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
     module = sys.modules.get(name)
     origin = getattr(module, "__file__", None)
     imported = bool(origin and Path(origin).resolve() == target)
     with (root.parent / "evidence.json").open("x", encoding="utf-8") as output:
-        json.dump({**vars(recorder), "target_imported": imported}, output)
+        evidence = {**vars(recorder), "target_imported": imported}
+        if observer:
+            evidence["observed"] = observer.sites
+        json.dump(evidence, output)
     return int(status)
 
 

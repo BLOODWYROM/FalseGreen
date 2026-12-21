@@ -8,12 +8,12 @@ from contextlib import suppress
 from pathlib import Path
 from time import monotonic
 
-from pydantic import BaseModel, ConfigDict, ValidationError, computed_field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, computed_field
 
 from engine.isolation import experiment, validate_selection
 from engine.mutations import Mutation
 from engine.policies import ExecutionPolicy
-from engine.verification import Outcome
+from engine.verification import AssertionSite, Outcome
 
 WORKER_FLAG = "FALSEGREEN_PYTEST_WORKER"
 _WORKER = Path(__file__).with_name("_pytest_worker.py").resolve()
@@ -43,6 +43,7 @@ class Evidence(BaseModel):
     collection_errors: tuple[str, ...]
     completed: tuple[str, ...]
     target_imported: bool
+    observed: tuple[AssertionSite, ...] = Field(default=(), exclude_if=lambda sites: not sites)
 
     def classify(self, status: int | None) -> Outcome:
         if self.collection_errors or self.errors or not self.target_imported:
@@ -80,7 +81,9 @@ class Attempt(BaseModel):
         return self.evidence.classify(self.exit_status)
 
 
-def _attempt(project: Path, target: Path, tests: Path, timeout: float) -> Attempt:
+def _attempt(
+    project: Path, target: Path, tests: Path, timeout: float, generated: Path | None
+) -> Attempt:
     result = project.parent / "evidence.json"
     env = {
         WORKER_FLAG: "1",
@@ -89,6 +92,8 @@ def _attempt(project: Path, target: Path, tests: Path, timeout: float) -> Attemp
         "TMPDIR": str(project.parent),
         "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.defpath)),
     }
+    if generated is not None:
+        env["FALSEGREEN_GENERATED"] = str(generated)
     command = [sys.executable, "-I", "-B", str(_WORKER), str(target), str(tests)]
     started = monotonic()
     timed_out = False
@@ -135,10 +140,15 @@ def execute(
     *,
     deadline: float,
     mutation: Mutation | None = None,
+    generated: Path | None = None,
 ) -> list[Attempt]:
     """Run sequentially until a test outcome, retry limit or monotonic deadline."""
     ensure_not_worker()
     validate_selection(source, target, tests)
+    if generated is not None:
+        validate_selection(source, target, generated)
+        if not (source / generated).is_file():
+            raise ValueError("expected a generated Python test file")
     if mutation is not None and mutation.path != target.as_posix():
         raise ValueError("mutation does not match selected target")
     attempts: list[Attempt] = []
@@ -152,7 +162,7 @@ def execute(
             if remaining <= 0 and attempts:
                 break
             timeout = policy.execution_timeout(remaining_seconds=remaining)
-            attempts.append(_attempt(project, target, tests, timeout))
+            attempts.append(_attempt(project, target, tests, timeout, generated))
         if not policy.should_retry(attempts[-1].outcome, retries_used=len(attempts) - 1):
             break
     return attempts

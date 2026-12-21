@@ -29,11 +29,14 @@ def project(tmp_path: Path) -> Path:
     return root
 
 
-def run_worker(project: Path, *args: Path) -> int:
+def run_worker(project: Path, *args: Path, generated: str | None = None) -> int:
+    env = {WORKER_FLAG: "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    if generated is not None:
+        env["FALSEGREEN_GENERATED"] = generated
     return subprocess.run(
         [sys.executable, "-I", "-B", WORKER, *args],
         cwd=project,
-        env={WORKER_FLAG: "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        env=env,
         timeout=15,
         check=False,
     ).returncode
@@ -56,6 +59,13 @@ def test_invalid_selection_rejected_before_collection(
     project: Path, target: Path, tests: Path
 ) -> None:
     assert run_worker(project, target, tests) == pytest.ExitCode.USAGE_ERROR
+    assert not (project / "collected").exists()
+    assert not (project.parent / "evidence.json").exists()
+
+
+@pytest.mark.parametrize("generated", ["", "tests", "demo.py", "demo.txt", "../outside.py"])
+def test_invalid_generated_file_rejected_before_collection(project: Path, generated: str) -> None:
+    assert run_worker(project, TARGET, TESTS, generated=generated) == pytest.ExitCode.USAGE_ERROR
     assert not (project / "collected").exists()
     assert not (project.parent / "evidence.json").exists()
 
