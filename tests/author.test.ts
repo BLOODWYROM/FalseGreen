@@ -6,6 +6,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
+import { projectPython } from "../agents/python.ts";
 import { finalVerdict, matrix, nondiscriminating, type Verification } from "../agents/repairReport.ts";
 
 function fixture(t: TestContext, proposal = "normal") {
@@ -24,8 +25,10 @@ def test_directory(tmp_path):
     validate_selection(tmp_path, Path("demo.py"), Path("tests"))
 `);
   const env = { PATH: process.env.PATH };
-  const output = execFileSync("python", ["-m", "engine.runner", "--target", "engine/isolation.py",
-    "--tests", "tests/test_demo.py", "--retries", "0"], { cwd: root, encoding: "utf8", env, timeout: 30_000 });
+  const output = execFileSync(projectPython(), ["-m", "engine.runner", "--target", "engine/isolation.py",
+    "--tests", "tests/test_demo.py", "--retries", "0"], {
+    cwd: root, encoding: "utf8", env: { PATH: "/usr/bin:/bin" }, timeout: 30_000,
+  });
   const report = /runs\/([a-f0-9]{32})\//.exec(output)?.[1];
   assert.ok(report);
   const start = execFileSync(process.execPath, ["--import", resolve("tests/omega.transport.ts"),

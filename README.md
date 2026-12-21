@@ -157,6 +157,12 @@ npm run omega:resume -- "$RUN_ID"
 - **Eligibility:** the adapter reads only `runs/<id>/{summary,mutations}.json`
   (8 MB each, 10-second adapter timeout), rejects symlinks and checks the
   completed baseline, current mutation identities, counts and final attempts.
+  Report selections must match a supported pair exactly: `engine/isolation.py`
+  with `tests/test_isolation.py` or the disposable `tests/test_demo.py` fixture,
+  or `engine/policies.py` with `tests/test_policies.py`. Both targets also accept
+  the `tests` directory. This restriction applies to Omega, not the general
+  mutation runner. The adapters use `.venv/bin/python` from the checkout that
+  contains the CLI, never a Python executable found via the caller's `PATH`.
   Keep the original report, target and tests in place. Evidence is not signed;
   use only trusted reports. A report describes the suite at the time it ran.
 - **Scout** ranks up to ten actual survivors from `engine/isolation.py`'s

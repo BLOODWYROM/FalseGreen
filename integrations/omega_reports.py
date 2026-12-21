@@ -28,22 +28,50 @@ def final_attempt(attempts: list[dict]) -> Attempt:
     return attempt
 
 
+# Report fields select a supported experiment, never a filesystem path. Keep this
+# narrower than the general runner, which accepts explicit operator selections.
+_ISOLATION = Path("engine/isolation.py")
+_POLICIES = Path("engine/policies.py")
+_SUITE = Path("tests")
+_REPORT_SELECTIONS = (
+    (_ISOLATION, Path("tests/test_isolation.py")),
+    (_ISOLATION, Path("tests/test_demo.py")),
+    (_ISOLATION, _SUITE),
+    (_POLICIES, Path("tests/test_policies.py")),
+    (_POLICIES, _SUITE),
+)
+
+
+def report_selection(summary: dict) -> tuple[Path, Path]:
+    """Match exact JSON strings before normalization or any selection-dependent I/O."""
+    if isinstance(summary, dict):
+        for target, tests in _REPORT_SELECTIONS:
+            if (
+                summary.get("target") == target.as_posix()
+                and summary.get("tests") == tests.as_posix()
+            ):
+                return target, tests
+    raise ValueError("unsupported report selection")
+
+
 def checked_report(run_id: str) -> tuple[dict, list[dict], Attempt]:
-    if not re.fullmatch(r"[0-9a-f]{32}", run_id):
+    if not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id):
         raise ValueError("invalid report id")
     root = Path.cwd()
     folder = root / "runs" / run_id
     if folder.parent.is_symlink() or folder.is_symlink():
         raise ValueError("invalid report directory")
     summary = read_report(folder / "summary.json")
+    target, tests = report_selection(summary)
     rows = read_report(folder / "mutations.json")
     if summary["run_id"] != run_id or summary["status"] != "COMPLETED":
         raise ValueError("expected a completed run")
     baseline = final_attempt(summary["baseline_attempts"])
     if baseline.outcome is not Outcome.PASSED or summary["baseline_status"] != baseline.outcome:
         raise ValueError("baseline did not pass")
-    target = Path(summary["target"])
-    validate_selection(root, target, Path(summary["tests"]))
+    validate_selection(root, target, tests)
+    if not ((root / tests).is_dir() if tests == _SUITE else (root / tests).is_file()):
+        raise ValueError("invalid report test selection")
     counts = Counter(row["classification"] for row in rows)
     if len(rows) != summary["executed"] or any(
         counts[kind] != summary[kind.lower()]
@@ -59,9 +87,7 @@ def report_digest(summary: dict, rows: list[dict]) -> str:
 
 
 def checked_survivors(summary: dict, rows: list[dict], baseline: Attempt) -> list[dict]:
-    target = Path(summary["target"])
-    if target.as_posix() not in {"engine/policies.py", "engine/isolation.py"}:
-        return []
+    target, _ = report_selection(summary)
 
     edits = discover(target, target.read_bytes().decode("utf-8-sig"))
     if len(edits) != summary["discovered"] or len(rows) != min(

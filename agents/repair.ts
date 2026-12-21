@@ -1,10 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { AlternativeError, alternativeReview } from "./alternative.ts";
 import { proposal, regressionTest, reviewReport, selection, selectionCategory, type Candidate } from "./contracts.ts";
 import { AuthorFailure, authorTest, type Author, type Generation, type Worker } from "./author.ts";
 import { ProposalError } from "./diagnostics.ts";
+import { runAdapter } from "./python.ts";
 import { finalVerdict, matrix, nondiscriminating, publish, type Times, type Verification } from "./repairReport.ts";
 import { alternativeDirectory, claim, directory, readPrivate, restore, writeAtomic, type State } from "./storage.ts";
 
@@ -23,11 +23,8 @@ const binding = (p: Progress) => hash([p.key, p.identity, p.generation, p.repeti
 
 function python(request: object, action: "prepare" | "validate" | "verify") {
   // Send test text through stdin, not process arguments. Do not forward model settings.
-  return JSON.parse(execFileSync("python", ["-m", "integrations.repair"], {
-    input: JSON.stringify({ ...request, action }), encoding: "utf8", env: { PATH: process.env.PATH },
-    stdio: ["pipe", "pipe", "pipe"], killSignal: "SIGKILL", maxBuffer: 64 * 1024,
-    timeout: action === "verify" ? 90_000 : 15_000,
-  }));
+  const timeout = action === "verify" ? 90_000 : 15_000;
+  return JSON.parse(runAdapter("integrations.repair", [], timeout, JSON.stringify({ ...request, action })));
 }
 
 function checkedReport(state: State) {

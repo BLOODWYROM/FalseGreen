@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
-  cpSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+  copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync,
+  statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
 import { brief, proposal, regressionTest, type Candidate } from "../agents/contracts.ts";
 import { ProposalError } from "../agents/diagnostics.ts";
+import { projectPython } from "../agents/python.ts";
 import type { State } from "../agents/storage.ts";
 
 const transport = resolve("tests/omega.transport.ts");
@@ -21,9 +24,9 @@ function project(t: TestContext, module = "isolation", suite?: string) {
     cpSync(folder, join(root, folder), { recursive: true, filter: path => path.endsWith(".py") || path === folder });
   }
   if (suite) writeFileSync(join(root, "tests", `test_${module}.py`), suite);
-  const output = execFileSync("python", ["-m", "engine.runner", "--target", `engine/${module}.py`,
+  const output = execFileSync(projectPython(), ["-m", "engine.runner", "--target", `engine/${module}.py`,
     "--tests", `tests/test_${module}.py`, "--max-mutants", "10", "--budget", "30", "--retries", "0"],
-  { cwd: root, env: { PATH: process.env.PATH }, encoding: "utf8", timeout: 40_000 });
+  { cwd: root, env: { PATH: "/usr/bin:/bin" }, encoding: "utf8", timeout: 40_000 });
   const report = /runs\/([a-f0-9]{32})\//.exec(output)?.[1];
   assert.ok(report);
   return { root, report };
@@ -58,6 +61,53 @@ function state(root: string, stdout: string) {
 function calls(root: string) {
   return readFileSync(join(root, "calls.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
 }
+
+test("report and repair use the installation venv even with a different cwd and hostile PATH", t => {
+  const { root, report } = project(t);
+  const venv = join(root, ".venv");
+  const bin = join(venv, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(venv, "pyvenv.cfg"), "");
+  writeFileSync(join(bin, "python"), "#!/bin/sh\nexit 91\n", { mode: 0o700 });
+  // Check the actual environment in both disposable adapters, not the parent shell.
+  for (const name of ["omega_reports", "repair"]) {
+    const file = join(root, "integrations", `${name}.py`);
+    writeFileSync(file, `import os, sys, pydantic
+assert sys.prefix != sys.base_prefix
+assert os.environ["PATH"] == "/usr/bin:/bin"
+assert not {"UNRELATED_MARKER", "VIRTUAL_ENV", "PYTHONPATH"}.intersection(os.environ)
+` + readFileSync(file, "utf8"));
+  }
+  function invokeIsolated(args: string[]) {
+    return execFileSync(process.execPath, ["--import", transport, cli, ...args], {
+      cwd: root, encoding: "utf8", timeout: 20_000,
+      env: { PATH: bin, VIRTUAL_ENV: venv, PYTHONPATH: bin, UNRELATED_MARKER: "fixture",
+        OMEGA_MODEL: "fixture", OMEGA_API_KEY: marker, OMEGA_BASE_URL: "https://api.openai.com/v1" },
+    });
+  }
+  const { runId } = state(root, invokeIsolated(["start", report]));
+  assert.match(invokeIsolated(["repair", runId]), /verdict=VERIFIED/);
+});
+
+test("missing or non-executable project launcher fails closed without a PATH fallback", async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "falsegreen-venv-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const helper = join(root, "agents", "python.ts");
+  mkdirSync(join(root, "agents"));
+  copyFileSync("agents/python.ts", helper);
+  const isolated: typeof import("../agents/python.ts") = await import(pathToFileURL(helper).href);
+  const launch = () => isolated.runAdapter("integrations.omega_reports", [], 10_000);
+  assert.throws(launch, /unavailable/);
+  const bin = join(root, ".venv", "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(root, ".venv", "pyvenv.cfg"), "");
+  const launcher = join(bin, "python");
+  writeFileSync(launcher, "", { mode: 0o600 });
+  assert.throws(launch, /unavailable/);
+  rmSync(launcher);
+  symlinkSync(projectPython(), launcher);
+  assert.equal(isolated.projectPython(), launcher); // retain the venv path, not the symlink target
+});
 
 test("real survivor: pause, resume in another process and isolate Reviewer", t => {
   const { root, report } = project(t);
@@ -392,8 +442,8 @@ def test_positive():
     assert ExecutionPolicy(timeout_seconds=2).execution_timeout(remaining_seconds=1) == 1
 `);
   function adapter(module: string, args: string[], data: object) {
-    return JSON.parse(execFileSync("python", ["-m", `integrations.${module}`, ...args], {
-      cwd: root, encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 10_000,
+    return JSON.parse(execFileSync(projectPython(), ["-m", `integrations.${module}`, ...args], {
+      cwd: root, encoding: "utf8", env: { PATH: "/usr/bin:/bin" }, timeout: 10_000,
       input: JSON.stringify(data),
     }));
   }

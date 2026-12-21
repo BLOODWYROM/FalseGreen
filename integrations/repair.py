@@ -13,7 +13,12 @@ from engine.mutations import Mutation, discover
 from engine.policies import ExecutionPolicy
 from engine.scoring import Classification, classify
 from engine.verification import AssertionSite, Outcome, RunResult, Verdict, VerificationCase, verify
-from integrations.omega_reports import checked_report, checked_survivors, report_digest
+from integrations.omega_reports import (
+    checked_report,
+    checked_survivors,
+    report_digest,
+    report_selection,
+)
 from integrations.regression import GENERATED, TARGETS, validate
 from integrations.repair_evidence import EvidenceLog
 
@@ -151,7 +156,7 @@ def repair(request: dict) -> dict:
     summary, rows, baseline = checked_report(report)
     if "report_digest" in request and request["report_digest"] != report_digest(summary, rows):
         raise ValueError("report changed during repair")
-    target, tests = Path(summary["target"]), Path(summary["tests"])
+    target, tests = report_selection(summary)
     candidates = checked_survivors(summary, rows, baseline)
     if "mutation_id" not in request and "action" not in request:
         return {"target": target.as_posix() if target.as_posix() in TARGETS.values() else None}

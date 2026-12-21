@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { ProposalError } from "./diagnostics.ts";
+import { runAdapter } from "./python.ts";
 
 const target = "demo.py";
 const selectionPaths = {
@@ -54,10 +54,7 @@ export type Candidate = {
 
 export function reviewReport(report: string) {
   if (typeof report !== "string" || !/^[a-f0-9]{32}$/.test(report)) throw new Error("Expected a Python report ID");
-  const output = execFileSync("python", ["-m", "integrations.omega_reports", report, "--identity"], {
-    encoding: "utf8", env: { PATH: process.env.PATH }, stdio: ["ignore", "pipe", "pipe"],
-    timeout: 10_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024,
-  });
+  const output = runAdapter("integrations.omega_reports", [report, "--identity"], 10_000);
   const { rows, digest }: { rows: Candidate[]; digest: string } = JSON.parse(output);
   if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("Missing report identity");
   return { rows: rows.filter(row => contracts.has(key(row))).slice(0, 10), digest };
