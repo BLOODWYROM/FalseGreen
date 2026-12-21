@@ -11,6 +11,7 @@ export class AlternativeError extends Error {}
 // A crash after dispatch but before persistence consumes the slot, as for a failed call.
 export async function alternativeReview(
   dir: string, key: string, calls: number, candidate: Candidate, category: string,
+  reserve?: () => void,
 ): Promise<Proposal> {
   if (calls !== 1) throw new AlternativeError("No remaining Reviewer call budget");
   const categories = remainingSelections(category);
@@ -19,7 +20,10 @@ export async function alternativeReview(
   const persist = (review?: Proposal) => writeAtomic(dir, "review.json", JSON.stringify({ key, review }));
   let review: Proposal;
   if (saved === undefined) {
-    review = await independentReview(candidate, categories, () => persist());
+    review = await independentReview(candidate, categories, () => {
+      reserve?.();
+      persist();
+    });
     persist(review);
   } else {
     if (saved.key !== key) throw new AlternativeError("Stale alternative review");

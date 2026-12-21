@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import re
 from pathlib import Path
 from time import monotonic
 
@@ -48,8 +49,11 @@ def run(
     max_mutants: int = 10,
     budget_seconds: float = 300.0,
     policy: ExecutionPolicy = _DEFAULTS,
+    run_id: str | None = None,
 ) -> RunReport:
     ensure_not_worker()
+    if run_id is not None and not re.fullmatch(r"[0-9a-f]{32}", run_id):
+        raise ValueError("invalid reserved report ID")
     if max_mutants <= 0 or not math.isfinite(budget_seconds) or budget_seconds <= 0:
         raise ValueError("max-mutants and budget must be positive and finite")
     started = monotonic()
@@ -62,6 +66,8 @@ def run(
             "budget_seconds": budget_seconds,
         },
     )
+    if run_id is not None:
+        report.run_id = run_id
     with snapshot(root, target, tests) as source:
         try:
             _evaluate(source, report, policy, started + budget_seconds, max_mutants)

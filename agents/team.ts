@@ -11,6 +11,12 @@ const scout = agent({
   name: "Scout", model, tools: [], memory: "session",
   instructions: "Choose the highest-priority test gap among the supplied surviving comparison mutations. Prefer meaningful, testable boundaries. A survivor is not proof of a defect. Return only JSON: {\"mutation_id\":\"one supplied ID\",\"gap\":\"brief rationale\"}.",
 });
+// Override only the outgoing message. Preserve the Omega agent specifications
+// used in workflow fingerprints and never include a previous response on retry.
+const scoutInstructions = `Choose the highest-priority test gap from the supplied comparison mutations.
+Return exactly one JSON object with two fields: "mutation_id" (copy one supplied ID verbatim as a string)
+and "gap" (one short, nonblank sentence, at most 500 characters, describing a testable boundary).
+A survivor is not proof of a defect. Do not include code, Markdown, extra fields or surrounding prose.`;
 const reviewerInstructions = `Use only the supplied public signature, contract and testInterface.
 Propose one boundary case within the permitted fixture, not every input the function can handle.
 Return one JSON object, with exactly one of these two sets of fields:
@@ -43,6 +49,7 @@ function chatTransport(groqQwen: boolean): typeof fetch {
       if (max_tokens !== 512) throw new Diagnostic("configuration", "invalid_settings");
       options.body = JSON.stringify({
         ...body, max_completion_tokens: max_tokens, response_format: { type: "json_object" },
+        temperature: 0,
       });
     }
     const response = await fetch(input, options).catch(() => {
@@ -62,12 +69,13 @@ function liveProvider() {
   }
   const baseUrl = url.href.replace(/\/$/, "");
   const groqQwen = baseUrl === "https://api.groq.com/openai/v1" && OMEGA_MODEL === "qwen/qwen3.8-27b";
-  return new ChatCompletionsCompatibleProvider({
+  const provider = new ChatCompletionsCompatibleProvider({
     id: model, model: OMEGA_MODEL, baseUrl, apiKey: OMEGA_API_KEY,
     timeoutMs: 25_000, totalTimeoutMs: 30_000,
     ...(groqQwen ? { reasoningEffort: "none" } : {}),
     fetch: chatTransport(groqQwen),
   });
+  return { provider, groqQwen };
 }
 
 function reviewerRequest(request: ModelRequest, selected: Decisions["scout"]): ModelRequest {
@@ -113,7 +121,7 @@ function modelFailure(role: keyof Decisions, error: unknown) {
 // A separate, memory-free request. Only the public fixture categories constrain
 // the choice; no prior messages, expected value, Scout data or outcomes are sent.
 export async function independentReview(candidate: Candidate, categories: string[], charge: () => void) {
-  const live = liveProvider();
+  const { provider: live } = liveProvider();
   const request: ModelRequest = {
     agent: reviewer.spec, tools: [], modalities: ["text"],
     messages: [
@@ -130,11 +138,27 @@ export async function independentReview(candidate: Candidate, categories: string
   }
 }
 
+function structuredRequest(task: ModelRequest, role: keyof Decisions, retry: boolean): ModelRequest {
+  const instruction = role === "scout" ? scoutInstructions : reviewerInstructions;
+  const reminder = retry ? "\nRetry: emit one compact JSON object only. Use double quotes and no trailing commas." : "";
+  return { ...task, messages: [{ role: "system", content: instruction + reminder }, ...task.messages.slice(1)] };
+}
+
 export function createTeam(
   rows: Candidate[], decisions: Decisions,
   record: (role: keyof Decisions, event: "calling" | "completed" | Diagnostic) => void,
+  retry: (role: keyof Decisions) => boolean,
 ) {
-  const live = liveProvider();
+  const { provider: live, groqQwen } = liveProvider();
+  async function boundedAnswer(role: keyof Decisions, task: ModelRequest) {
+    record(role, "calling");
+    try {
+      return await answer(live, structuredRequest(task, role, false));
+    } catch (error) {
+      if (!groqQwen || !(error instanceof Diagnostic) || !error.retryableJson || !retry(role)) throw error;
+      return answer(live, structuredRequest(task, role, true));
+    }
+  }
   const provider: ModelProvider = {
     id: model, supports: ["text"],
     async generate(request) {
@@ -144,9 +168,8 @@ export function createTeam(
       const task = role === "reviewer" ? reviewerRequest(request, selected) : request;
       // A process may die after saving the decision but before Omega commits its superstep.
       if (!decisions[role]) {
-        record(role, "calling");
         try {
-          const text = await answer(live, task);
+          const text = await boundedAnswer(role, task);
           if (role === "scout") decisions.scout = selection(text, rows);
           else decisions.reviewer = proposal(text, selected!.candidate);
         } catch (error) {

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { AlternativeError, alternativeReview } from "./alternative.ts";
 import { proposal, regressionTest, reviewReport, selection, selectionCategory, type Candidate } from "./contracts.ts";
 import { AuthorFailure, authorTest, type Author, type Generation, type Worker } from "./author.ts";
-import { ProposalError } from "./diagnostics.ts";
+import { Diagnostic, ProposalError } from "./diagnostics.ts";
 import { runAdapter } from "./python.ts";
 import { finalVerdict, matrix, nondiscriminating, publish, type Times, type Verification } from "./repairReport.ts";
 import { alternativeDirectory, claim, directory, readPrivate, restore, writeAtomic, type State } from "./storage.ts";
@@ -113,7 +113,13 @@ function checkPrimary(progress: Progress, author: Author, input: object) {
   }
 }
 
-export async function repair(runId: string, worker?: Worker, alternative = false) {
+export type RepairHooks = {
+  snapshot: string;
+  reserve: (kind: "author" | "reviewer") => void;
+  verifying: () => void;
+};
+
+export async function repair(runId: string, worker?: Worker, alternative = false, hooks?: RepairHooks) {
   const author = worker?.mode ?? "template";
   let generation: Generation = { author, attempts: 0 };
   let results: Verification[] = [];
@@ -143,6 +149,7 @@ export async function repair(runId: string, worker?: Worker, alternative = false
     if (eligible && (!identity || identity.target !== candidate?.path || !/^[a-f0-9]{64}$/.test(identity.snapshot))) {
       throw new Error("Invalid identity");
     }
+    if (eligible && hooks && identity?.snapshot !== hooks.snapshot) throw new Error("Stale shift");
     failure = "Stale or invalid repair progress";
     let dir = appDir;
     if (alternative) {
@@ -153,7 +160,8 @@ export async function repair(runId: string, worker?: Worker, alternative = false
       dir = alternativeDirectory(appDir);
       failure = "Independent Reviewer request failed";
       const reviewKey = hash([runId, request, identity, state.decisions]);
-      review = await alternativeReview(dir, reviewKey, state.calls.reviewer, candidate, previous);
+      review = await alternativeReview(dir, reviewKey, state.calls.reviewer, candidate, previous,
+        () => hooks?.reserve("reviewer"));
       text = !worker && review.kind === "case" ? regressionTest(candidate, review) : undefined;
       key = hash([reviewKey, review, author, text]);
       failure = "Stale or invalid alternative progress";
@@ -168,6 +176,7 @@ export async function repair(runId: string, worker?: Worker, alternative = false
       const limit = alternative ? 1 : 2;
       if (generation.attempts > limit) throw new Error("Invalid attempt count");
       while (!progress.times.prepared_at && generation.attempts < limit) {
+        hooks?.reserve("author");
         generation.attempts++;
         save(dir, progress); // Consume the attempt before launching, even across a crash.
         const draft = await authorTest(worker, candidate, review, generation.attempts > 1);
@@ -185,6 +194,7 @@ export async function repair(runId: string, worker?: Worker, alternative = false
       const validation = python(prepared, "validate");
       if (validation.valid !== true) throw new Error("Invalid test");
       failure = "Verification interrupted or evidence unavailable";
+      hooks?.verifying();
       for (let repetition = 1; repetition <= 3; repetition++) {
         // Reclassify saved raw attempts, not just the cached verdict. Never rerun a
         // completed matrix to silently replace missing or conflicting evidence.
@@ -226,15 +236,22 @@ export async function repair(runId: string, worker?: Worker, alternative = false
       progress.times.completed_at = now();
       save(dir, progress);
     }
-    publish(runId, candidate, progress.times, results, generation, undefined, alternative, category);
+    const receipt = publish(runId, candidate, progress.times, results, generation, undefined, alternative, category);
+    const canRetry = !alternative && !!category && state.calls.reviewer === 1
+      && generation.attempts === 1 && nondiscriminating(results, author);
+    return { ...receipt, canRetry, failure: null };
   } catch (error) {
     if (error instanceof ProposalError) {
       failure = `Invalid Reviewer proposal: ${error.issue}`;
       console.error(error.detail);
     }
-    publish(runId, candidate, { started_at: started, completed_at: now() }, results, generation,
+    const receipt = publish(runId, candidate, { started_at: started, completed_at: now() }, results, generation,
       error instanceof AuthorFailure || error instanceof AlternativeError ? error.message : failure, alternative, category);
-    process.exitCode = 1;
+    if (!hooks) process.exitCode = 1;
+    const reason = error instanceof Diagnostic ? error.detail : error instanceof AuthorFailure
+      ? error.message === "Author worker timed out" ? "AUTHOR_TIMEOUT" : "AUTHOR_FAILED"
+      : (error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT" ? "TIMEOUT" : "REJECTED";
+    return { ...receipt, canRetry: false, failure: reason };
   } finally {
     release();
   }

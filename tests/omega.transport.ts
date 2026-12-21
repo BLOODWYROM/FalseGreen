@@ -2,13 +2,19 @@
 import { appendFileSync } from "node:fs";
 
 globalThis.fetch = async (_url, init) => {
-  const { messages, tools, max_tokens, max_completion_tokens, response_format, reasoning_effort } =
+  const { messages, tools, max_tokens, max_completion_tokens, response_format, reasoning_effort, temperature } =
     JSON.parse(String(init?.body));
   const scout = messages[0].content.includes("highest-priority");
-  const call = { messages, tools, max_tokens, max_completion_tokens, response_format, reasoning_effort, pid: process.pid };
+  const call = { messages, tools, max_tokens, max_completion_tokens, response_format, reasoning_effort, temperature, pid: process.pid };
   appendFileSync("calls.jsonl", JSON.stringify(call) + "\n");
   const scenario = process.env.SCENARIO;
   const secret = process.env.OMEGA_API_KEY;
+  const retry = messages[0].content.includes("Retry:");
+  if ((scenario === "groq-scout" && scout && !retry) || (scenario === "groq-reviewer" && !scout && !retry)
+      || scenario === "groq-exhaust" || scenario === "groq-other-status" || scenario === "other-provider") {
+    return Response.json({ error: { code: "json_validate_failed", failed_generation: "PRIVATE_INVALID_JSON" } },
+      { status: scenario === "groq-other-status" ? 403 : 400 });
+  }
   if (scenario === "http" || scenario === "unsafe-code") {
     const code = scenario === "http" ? "rate_limit_exceeded" : secret;
     return Response.json({ error: { code, message: secret } }, { status: 429 });

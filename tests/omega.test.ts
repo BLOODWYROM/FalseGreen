@@ -36,8 +36,8 @@ function invoke(root: string, args: string[], scenario = "normal") {
   const result = spawnSync(process.execPath, ["--import", transport, cli, ...args], {
     cwd: root, encoding: "utf8", timeout: 20_000,
     env: { PATH: process.env.PATH, SCENARIO: scenario, OMEGA_API_KEY: marker,
-      OMEGA_MODEL: scenario === "groq" ? "qwen/qwen3.8-27b" : "test",
-      OMEGA_BASE_URL: scenario === "groq" ? "https://api.groq.com/openai/v1" : "https://api.openai.com/v1" },
+      OMEGA_MODEL: scenario.startsWith("groq") ? "qwen/qwen3.8-27b" : "test",
+      OMEGA_BASE_URL: scenario.startsWith("groq") ? "https://api.groq.com/openai/v1" : "https://api.openai.com/v1" },
   });
   assert.ifError(result.error);
   assert.ok(!`${result.stdout}${result.stderr}`.includes(marker));
@@ -216,6 +216,7 @@ test("Groq Qwen gets bounded JSON requests and corrupt checkpoints fail privatel
     assert.equal(request.max_tokens, undefined);
     assert.equal(request.max_completion_tokens, 512);
     assert.equal(request.reasoning_effort, "none");
+    assert.equal(request.temperature, 0);
     assert.deepEqual(request.response_format, { type: "json_object" });
   }
   writeFileSync(join(root, ".omega", runId, "state.json"), marker);
@@ -223,6 +224,36 @@ test("Groq Qwen gets bounded JSON requests and corrupt checkpoints fail privatel
   assert.equal(result.status, 1);
   assert.match(result.stderr, /stage=checkpoint code=read_failed/);
   assert.equal(calls(root).length, 2);
+});
+
+test("Groq retries only the precise JSON failure once and charges the affected role before dispatch", t => {
+  const { root, report } = project(t);
+  for (const role of ["scout", "reviewer"]) {
+    const result = invoke(root, ["start", report], `groq-${role}`);
+    assert.equal(result.status, 0, result.stderr);
+    const app = state(root, result.stdout);
+    assert.deepEqual(app.calls, { scout: 1, reviewer: 1, [role]: 2 });
+    assert.ok(app.activity.some(item => item.event === `${role}.retry json_validate_failed`));
+    const sent = calls(root).slice(-3);
+    const retry = sent[role === "scout" ? 1 : 2];
+    assert.match(retry.messages[0].content, /Retry:/);
+    assert.deepEqual(retry.response_format, { type: "json_object" });
+    if (role === "reviewer") assert.doesNotMatch(JSON.stringify(retry), /SCOUT_PRIVATE|mutation_id/);
+    assert.doesNotMatch(JSON.stringify([app, sent]), /PRIVATE_INVALID_JSON/);
+  }
+  const failed = invoke(root, ["start", report], "groq-exhaust");
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /json_validate_failed status=400 agent=scout/);
+  const app = state(root, failed.stdout);
+  assert.deepEqual(app.calls, { scout: 2, reviewer: 0 });
+  assert.match(invoke(root, ["resume", app.runId], "groq").stderr, /budget_exhausted/);
+  for (const scenario of ["other-provider", "groq-other-status"]) {
+    const rejected = invoke(root, ["start", report], scenario);
+    assert.equal(rejected.status, 1);
+    assert.equal(state(root, rejected.stdout).calls.scout, 1);
+    assert.doesNotMatch(rejected.stderr, /PRIVATE_INVALID_JSON/);
+  }
+  assert.equal(calls(root).length, 10);
 });
 
 test("provider and output failures have safe, stage-specific diagnostics", t => {

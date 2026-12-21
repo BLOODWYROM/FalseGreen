@@ -21,6 +21,7 @@ export type ProposalIssue = "unsupported_function" | "not_object" | "invalid_kin
 
 export class Diagnostic extends Error {
   readonly detail: string;
+  readonly retryableJson: boolean;
   agent?: "scout" | "reviewer";
 
   constructor(stage: Stage, code: Code, status?: number, issue?: ProposalIssue) {
@@ -28,6 +29,7 @@ export class Diagnostic extends Error {
       + (issue === undefined ? "" : ` reason=${issue}`);
     super(detail);
     this.detail = detail;
+    this.retryableJson = stage === "provider_http" && code === "json_validate_failed" && status === 400;
   }
 }
 

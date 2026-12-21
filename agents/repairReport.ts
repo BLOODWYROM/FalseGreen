@@ -140,5 +140,9 @@ export function publish(runId: string, candidate: Candidate | undefined, times: 
     + (alternative ? "-alternative" : "");
   writeAtomic(dir, `${name}.json`, JSON.stringify(report, null, 2) + "\n");
   writeAtomic(dir, `${name}.md`, markdown);
-  console.log(`run_id=${runId} verdict=${verdict} report=${dir}/${name}.json`);
+  const reference = `${dir}/${name}.json`;
+  console.log(`run_id=${runId} verdict=${verdict} report=${reference}`);
+  return { verdict, reference, checks: rows.length, candidate: report.candidate_id,
+    timeouts: rows.filter(row => row.outcome === "TIMEOUT").length,
+    errors: rows.filter(row => row.outcome === "ERROR").length };
 }

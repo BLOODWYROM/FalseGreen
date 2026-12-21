@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, lstatSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -23,11 +24,16 @@ export function projectPython(): string {
   return launcher;
 }
 
-export function runAdapter(module: "integrations.omega_reports" | "integrations.repair",
+// Share the open lock description with scheduler adapters. If the Node parent is
+// killed mid-audit or verification the surviving adapter still excludes a restart.
+export const shiftLock = new AsyncLocalStorage<number>();
+
+export function runAdapter(module: "integrations.omega_reports" | "integrations.repair" | "integrations.nightshift",
   args: string[], timeout: number, input?: string): string {
+  const lock = shiftLock.getStore();
   return execFileSync(projectPython(), ["-E", "-s", "-m", module, ...args], {
     encoding: "utf8", env: { PATH: "/usr/bin:/bin" }, shell: false,
-    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe", ...(lock === undefined ? [] : [lock])],
     ...(input === undefined ? {} : { input }),
     timeout, killSignal: "SIGKILL", maxBuffer: 64 * 1024,
   });

@@ -1,5 +1,5 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createOmegaWorkerRuntimeContract, LocalSandbox, runOmegaWorkerRuntimeSession,
@@ -8,7 +8,7 @@ import {
 import { brief, type Candidate, type Proposal } from "./contracts.ts";
 
 // Script injection is for the offline integration harness only, never a CLI or env option.
-export type Worker = { mode: "tirion" } | { mode: "scripted"; args: string[]; timeoutMs: number };
+export type Worker = { mode: "tirion"; unattended?: boolean } | { mode: "scripted"; args: string[]; timeoutMs: number };
 export type Author = Worker["mode"] | "template";
 export type Generation = {
   author: Author; attempts: number; fingerprint?: string; text?: string;
@@ -65,12 +65,25 @@ class AnswerSandbox extends LocalSandbox {
 
 export class AuthorFailure extends Error {}
 
+function installedTirion() {
+  const home = homedir();
+  const path = join(home, ".local", "bin", "tirion");
+  for (const part of [join(home, ".local"), join(home, ".local", "bin"), path]) {
+    const info = lstatSync(part, { throwIfNoEntry: false });
+    if (!info || info.uid !== process.getuid?.() || (info.mode & 0o022)
+        || (part === path ? !info.isFile() || !(info.mode & 0o100) : !info.isDirectory())) {
+      throw new AuthorFailure("Trusted Tirion installation unavailable");
+    }
+  }
+  return path;
+}
+
 export async function authorTest(worker: Worker, candidate: Candidate, review: Proposal, revision: boolean) {
+  const command = worker.mode === "scripted" ? process.execPath : worker.unattended ? installedTirion() : "tirion";
   const root = mkdtempSync(join(tmpdir(), "falsegreen-author-"));
   const flags = ["--prompt", "-", "--format", "text", "--quiet", "--ephemeral", "--mode", "ask",
     "--access", "manual", "--prompt-permission-mode", "fail-on-ask", "--deny-tool", "*",
     "--no-subagents", "--no-memory-auto-save", "--max-model-requests", "1", "--timeout", "90"];
-  const command = worker.mode === "tirion" ? "tirion" : process.execPath;
   const timeoutMs = worker.mode === "tirion" ? 95_000 : Math.min(worker.timeoutMs, 95_000);
   const sandbox = new AnswerSandbox({
     mode: "local", root, commandAllowlist: [command], timeoutMs, maxOutputBytes: 16_384,

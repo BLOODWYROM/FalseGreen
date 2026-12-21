@@ -185,9 +185,12 @@ npm run omega:resume -- "$RUN_ID"
   `reason` such as `input_count`, `test_path` or `retry_expected`. The diagnostic
   does not quote the model response. A rejected case is never executed.
 - **Limits:** four sequential workflow steps per invocation, 70 seconds per invocation,
-  one turn per agent, 512 output tokens and 30 seconds per call. No automatic
-  retries. Each agent may make at most two calls across restarts, including
-  one explicit retry. A normal successful review uses two calls total.
+  one turn per agent, 512 output tokens and 30 seconds per call. Each agent may
+  make at most two calls across restarts. The Groq Qwen adapter uses JSON object
+  mode with temperature zero. Only HTTP 400 `json_validate_failed` on the first
+  Scout or primary Reviewer request can consume the second call automatically.
+  The fresh prompt contains no failed generation. Other failures do not trigger
+  this retry. A normal successful review uses two calls total.
 
 ## Verify a completed review locally
 
@@ -292,6 +295,108 @@ or a timeout does not qualify for another case. An ineffective second case is
 also **INCONCLUSIVE**. Rejected attempts have separate `rejection*-alternative`
 reports. Use a fresh review after changing the Python snapshot.
 
+## Night shift: unattended local audits
+
+From this trusted checkout on macOS or Linux, use the project `.venv` and
+Node 22.18+ as above. Set up the normal Omega provider and sign in to Tirion
+before a paid run. For unattended use the launcher must be a regular executable
+at `~/.local/bin/tirion`; it and its `.local` and `bin` directories must belong
+to you and not be group/world writable. Missing authorization fails closed.
+Never point the CLI at an untrusted checkout. The process runs in the foreground;
+keep the host awake and use a persistent terminal. No launch daemon is installed.
+
+```sh
+npm run nightshift:start -- \
+  --duration-minutes 10 \
+  --interval-minutes 2 \
+  --author tirion \
+  --max-model-calls 8 \
+  --max-author-calls 2
+```
+
+For a 370-minute stability run covering all seven validated pairs, use this
+**instead** of the short command. On macOS, `caffeinate -i` prevents idle sleep
+while the command runs; keep the laptop open and connected to power. A ten-minute
+interval samples changes in outcomes without continuously repeating the same work.
+
+```sh
+caffeinate -i npm run nightshift:start -- \
+  --duration-minutes 370 --interval-minutes 10 --author tirion \
+  --max-model-calls 8 --max-author-calls 4 \
+  --include scoring --include verification --include mutations \
+  --include regression --include omega_reports
+```
+
+The process prints `shift_id=<id>` and `pid=<pid>`. In a second shell from the
+same checkout, substitute the printed shift ID (not an application or report ID):
+
+```sh
+read -r SHIFT_ID
+npm run nightshift:status -- "$SHIFT_ID"
+cat "runs/nightshift/$SHIFT_ID/morning-report.md"
+cat "runs/nightshift/$SHIFT_ID/summary.json"
+cat "runs/nightshift/$SHIFT_ID/events.jsonl"
+```
+
+After an interruption, with the original environment restored:
+
+```sh
+npm run nightshift:resume -- "$SHIFT_ID"
+```
+
+All five start options are required. Durations and intervals are integer minutes
+(1–1440); call limits are integers (0–1000). For deterministic-only operation set
+both limits to zero. `--author tirion` is the only CLI author. Each round audits
+`engine/isolation.py` against `tests/test_isolation.py` and `engine/policies.py`
+against `tests/test_policies.py`. Optionally append `--include scoring`,
+`--include mutations` or `--include verification` to add the corresponding
+`engine/<name>.py` and `tests/test_<name>.py` pair. `--include regression` and
+`--include omega_reports` exercise the restricted test validator and report
+validator in `integrations/` against their corresponding `tests/test_<name>.py`
+suites. These five optional pairs are deterministic only. No orchestration or
+nested worker suites, free-form paths, commands or duplicate names are accepted.
+At most 1500 audits may be scheduled. The integration validators run up to 32
+mutants each; engine modules run up to ten. All have a 45-second engine budget,
+10-second pytest attempts and no execution retries.
+
+- One round starts immediately. Subsequent rounds compare baseline, mutation
+  outcomes and classifications to the preceding observation for instability.
+  Scheduling uses operating time, not wall-clock catch-up. A slow round never
+  overlaps another. An admitted round drains even if this exceeds the requested
+  duration. SIGINT/SIGTERM pause at a stage boundary (idle checks at most 30 s
+  apart); SIGKILL may lose time since the last persisted boundary. Status is a
+  read-only view of the **last checkpoint**, not a process liveness probe.
+- Each supported audit offers one previously unseen survivor to Scout. Other IDs
+  remain eligible if observed surviving again. A new shift has a new budget.
+  New work needs two model slots and an author slot. An automatic Groq JSON
+  retry consumes a persisted reservation; a Scout retry must leave one slot for
+  Reviewer. Exhausted retries, rate limits and other provider failures terminate
+  that job, not the deterministic audits. A qualifying primary may use the
+  remaining Reviewer and author slots for an independent alternative. Primary
+  and alternative verdicts and evidence links stay separate. The workflow
+  never installs tests, commits or publishes changes.
+- `.omega/nightshift/<shift_id>/state.json` is owner-only. It binds the Python
+  snapshot, scheduler modules, queue, child IDs, reservations and receipts.
+  A POSIX lock excludes a second writer for that shift and is inherited by the
+  Python adapters. A restart after an uncertain external author launch waits
+  out its 100-second safety window. Interrupted calls still count. Completed
+  reports and native agent checkpoints are reused; interrupted, unpublished
+  deterministic work may run again. Source changes stop the shift as stale;
+  start a new shift rather than editing state. Offline downtime is not charged.
+- `morning-report.md` separates distinct mutation IDs from repeat observations,
+  identifies verified gaps, records changed outcomes and links back to each
+  audit and verification. Unique survivor and inconclusive counts mean **at least
+  once** during the shift, not mutually exclusive final states. Review its
+  recommended next actions before making any source changes.
+- The public ledger contains stage timings, job IDs, outcome counts, failure
+  categories and evidence references, never prompts, code or raw checkpoints.
+  Model and author counts are reservations, not a billing statement. Agent time
+  includes independent verification. Reports are regenerated from committed
+  state; a crash between files can leave a projection one checkpoint behind.
+  `npm run test:nightshift` uses disposable projects, mocked transport, scripted
+  workers and an accelerated idle clock. Its `offline-test` reports are not live
+  unattended-runtime evidence.
+
 ## Verify locally
 
 ```sh
@@ -301,6 +406,7 @@ ruff check engine tests
 ruff format --check engine tests
 npm run typecheck
 npm run test:omega
+npm run test:nightshift
 ```
 
 The Omega tests use fresh Python reports and a test-only offline transport.

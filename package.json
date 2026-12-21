@@ -13,7 +13,11 @@
     "omega:start": "node agents/cli.ts start",
     "omega:resume": "node agents/cli.ts resume",
     "omega:repair": "node agents/cli.ts repair",
-    "test:omega": "node --test tests/omega.test.ts tests/author.test.ts"
+    "test:omega": "node --test tests/omega.test.ts tests/author.test.ts",
+    "nightshift:start": "node agents/nightshift.ts start",
+    "nightshift:resume": "node agents/nightshift.ts resume",
+    "nightshift:status": "node agents/nightshift.ts status",
+    "test:nightshift": "node --test tests/nightshift.test.ts"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.8.0",

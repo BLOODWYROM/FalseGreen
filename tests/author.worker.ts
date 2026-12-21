@@ -50,6 +50,10 @@ switch (scenario) {
   case "revision":
     process.stdout.write(input.startsWith("Revision:") ? valid : "```python\n" + valid + "```\n");
     break;
+  case "selection":
+    process.stdout.write(input.includes('"inputs":["demo.py","tests"]')
+      ? valid.replace('Path("tests/test_demo.py")', 'Path("tests")') : valid);
+    break;
   case "valid":
     process.stdout.write(valid);
     break;

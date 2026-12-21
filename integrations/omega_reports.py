@@ -88,7 +88,11 @@ def report_digest(summary: dict, rows: list[dict]) -> str:
 
 def checked_survivors(summary: dict, rows: list[dict], baseline: Attempt) -> list[dict]:
     target, _ = report_selection(summary)
+    return validate_trials(target, summary, rows, baseline)
 
+
+def validate_trials(target: Path, summary: dict, rows: list[dict], baseline: Attempt) -> list[dict]:
+    """Recompute classifications and mutation identities against a trusted selection."""
     edits = discover(target, target.read_bytes().decode("utf-8-sig"))
     if len(edits) != summary["discovered"] or len(rows) != min(
         len(edits), summary["settings"]["max_mutants"]
