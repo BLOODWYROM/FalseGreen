@@ -1,5 +1,6 @@
 import { shiftDirectory, type Job, type Shift } from "./nightshiftStorage.ts";
 import { writeAtomic } from "./storage.ts";
+import { qualityReport, renderQuality, workflowEvidence } from "./qualityReport.ts";
 
 function jobSummary(job: Job) {
   const { id, round, target, stage, scheduledAt, completedAt, result, failure, candidates, offered, changes,
@@ -60,8 +61,9 @@ export function summary(s: Shift) {
     totals.survived += audit.survived;
     totals.inconclusive += audit.inconclusive;
   }
-  return {
+  const report = {
     shift_id: s.id, mode: s.mode, status: s.status, pid: s.pid, snapshot: s.snapshot,
+    ...(s.gitAtStart ? { gitAtStart: s.gitAtStart } : {}),
     startedAt: s.startedAt, updatedAt: s.updatedAt, restarts: s.restarts,
     elapsedMs: Math.max(0, Date.parse(s.updatedAt) - Date.parse(s.startedAt)), operatingMs: s.operatingMs,
     auditMs: s.auditMs, agentMs: s.agentMs, idleMs: s.idleMs, nextDueMs: s.nextDueMs,
@@ -77,6 +79,9 @@ export function summary(s: Shift) {
     jsonRetries: s.events.filter(e => e.result === "retry_json_validate_failed").length,
     modelCalls: s.calls.scout + s.calls.reviewer, authorCalls: s.calls.author, jobs,
   };
+  const codeQuality = s.quality && s.status === "completed"
+    ? qualityReport(s.quality, "shift-completion", workflowEvidence(report, s.id)) : null;
+  return { ...report, codeQuality };
 }
 
 const seconds = (ms: number) => (ms / 1000).toFixed(2);
@@ -100,6 +105,8 @@ export function morning(s: Shift) {
     `- Model reservations: ${report.modelCalls}/${s.config.maxModelCalls} (Scout ${s.calls.scout}, Reviewer ${s.calls.reviewer})`,
     `- Author reservations: ${report.authorCalls}/${s.config.maxAuthorCalls}`,
     `- Reserved JSON retries: ${report.jsonRetries}`, "",
+    report.codeQuality ? renderQuality(report.codeQuality)
+      : "## Code Quality and Release Readiness\n\nNot checked. No release decision is available.", "",
     "## Recommended next actions", "", ...report.recommendations.map(action => `- ${action}`), "",
     "## Verified regression gaps", "",
     ...(report.verifiedMutations.length ? report.verifiedMutations.map(id => `- ${id}`) : ["None confirmed."]), "",

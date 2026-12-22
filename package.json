@@ -17,7 +17,10 @@
     "nightshift:start": "node agents/nightshift.ts start",
     "nightshift:resume": "node agents/nightshift.ts resume",
     "nightshift:status": "node agents/nightshift.ts status",
-    "test:nightshift": "node --test tests/nightshift.test.ts"
+    "test:nightshift": "node --test tests/nightshift.test.ts",
+    "sonar:status": "node agents/sonar.ts status",
+    "sonar:report": "node agents/sonar.ts report",
+    "test:sonar": "node --test tests/sonar.test.ts"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.8.0",
@@ -26,6 +29,8 @@
   },
   "devDependencies": {
     "@types/node": "22.20.8",
+    "ajv": "8.20.0",
+    "ajv-formats": "2.1.1",
     "typescript": "7.1.2"
   }
 }

@@ -2,6 +2,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { scheduledReview } from "./cli.ts";
+import { checkout, liveQuality } from "../integrations/sonarGit.ts";
 import { reviewReport } from "./contracts.ts";
 import { Diagnostic } from "./diagnostics.ts";
 import { runAdapter } from "./python.ts";
@@ -53,7 +54,8 @@ function snapshot() {
   const pythonSnapshot = runAdapter("integrations.nightshift", ["snapshot"], 15_000).trim();
   if (!/^[a-f0-9]{64}$/.test(pythonSnapshot)) throw new Error("Invalid source identity");
   const modules = ["cli", "team", "contracts", "python", "alternative", "author", "repair", "repairReport",
-    "diagnostics", "storage", "nightshift", "nightshiftStorage", "nightshiftReport"];
+    "diagnostics", "storage", "nightshift", "nightshiftStorage", "nightshiftReport", "qualityReport",
+    "workflowEvidence", "../integrations/sonarCloud", "../integrations/sonarGit", "../integrations/sonarPayload"];
   const sources = modules.map(name => readFileSync(new URL(`./${name}.ts`, import.meta.url), "utf8"));
   return { pythonSnapshot, snapshot: digest([pythonSnapshot, ...sources]) };
 }
@@ -63,6 +65,7 @@ function initial(id: string, config: Config, mode: Shift["mode"]): Shift {
   const startedAt = utc();
   return {
     ...snapshot(), id, config, mode, startedAt, updatedAt: startedAt, pid: process.pid, status: "running",
+    ...(mode === "live" ? { gitAtStart: checkout() } : {}),
     operatingMs: 0, idleMs: 0, auditMs: 0, agentMs: 0, round: 0, nextDueMs: 0,
     jobs: [], events: [], restarts: [], calls: { scout: 0, reviewer: 0, author: 0 },
   };
@@ -262,6 +265,12 @@ async function schedule(session: Session, worker: Worker, signal: AbortSignal) {
       if (job) {
         await session.step(job, worker);
       } else if (s.operatingMs >= end) {
+        // One read at completion for new live shifts only. Never fetch on status,
+        // re-render, offline tests, or recovery of a pre-M6 checkpoint.
+        if (s.gitAtStart && s.mode === "live" && !s.quality) {
+          s.quality = await liveQuality();
+          session.record("sonar", s.quality.status);
+        }
         s.status = "completed";
         session.record("shift", s.status, undefined, true);
         return;

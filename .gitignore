@@ -37,6 +37,7 @@ checkpoint.*
 !/runs/.gitkeep
 /reports/*
 !/reports/.gitkeep
+/quality-reports/
 .scannerwork/
 .sonar/
 

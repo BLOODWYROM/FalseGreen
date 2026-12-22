@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FalseGreen code quality and release readiness, v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "scope", "quality", "workflow", "readiness", "actions"],
+  "properties": {
+    "schemaVersion": {"const": "1.0.0"},
+    "scope": {"enum": ["standalone", "shift-completion", "post-run"]},
+    "readiness": {
+      "description": "READY requires a clean, exact-revision passing gate and complete live workflow with no failures or review items. A standalone gate cannot establish readiness.",
+      "enum": ["READY", "BLOCKED", "NEEDS_REVIEW"]
+    },
+    "actions": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    "workflow": {
+      "description": "Reconciled public shift evidence, separate from Cloud metrics. Missing historical Git binding leaves revision and cleanStart null, even when complete is true. Only supported verification receipts count as verified gaps.",
+      "type": ["object", "null"], "additionalProperties": false,
+      "required": ["shiftId", "completedAt", "revision", "cleanStart", "complete", "failures", "unresolved", "verifiedGaps", "inconclusiveMutations", "outstandingVerifications"],
+      "properties": {
+        "shiftId": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+        "completedAt": {"$ref": "#/$defs/time"}, "revision": {"$ref": "#/$defs/revision"},
+        "cleanStart": {"type": ["boolean", "null"]}, "complete": {"type": "boolean"},
+        "failures": {"$ref": "#/$defs/count"}, "unresolved": {"$ref": "#/$defs/count"},
+        "verifiedGaps": {"$ref": "#/$defs/count"}, "inconclusiveMutations": {"$ref": "#/$defs/count"},
+        "outstandingVerifications": {"$ref": "#/$defs/count"}
+      }
+    },
+    "quality": {
+      "type": "object", "additionalProperties": false,
+      "required": ["retrievedAt", "project", "git", "analysis", "gate", "revisionMatch", "status", "metrics", "availableMetrics", "problem"],
+      "properties": {
+        "retrievedAt": {"$ref": "#/$defs/time"},
+        "revisionMatch": {"type": ["boolean", "null"]},
+        "project": {
+          "type": "object", "additionalProperties": false,
+          "required": ["name", "key", "host", "branch", "url"],
+          "properties": {
+            "name": {"const": "FalseGreen"}, "key": {"const": "BLOODWYROM_FalseGreen"},
+            "host": {"const": "https://sonarcloud.io"}, "branch": {"const": "main"},
+            "url": {"type": "string", "format": "uri"}
+          }
+        },
+        "git": {
+          "type": "object", "additionalProperties": false, "required": ["revision", "dirty"],
+          "properties": {"revision": {"$ref": "#/$defs/revision"}, "dirty": {"type": ["boolean", "null"]}}
+        },
+        "analysis": {
+          "type": ["object", "null"], "additionalProperties": false, "required": ["id", "timestamp", "revision"],
+          "properties": {
+            "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+            "timestamp": {"$ref": "#/$defs/time"}, "revision": {"$ref": "#/$defs/revision"}
+          }
+        },
+        "gate": {
+          "type": ["object", "null"], "additionalProperties": false, "required": ["status", "failedConditions"],
+          "properties": {
+            "status": {"enum": ["OK", "ERROR", "WARN", "NONE"]},
+            "failedConditions": {
+              "type": "array", "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["metric", "comparator", "threshold", "actual"],
+                "properties": {
+                  "metric": {"type": "string"}, "comparator": {"enum": ["LT", "GT", "EQ", "NE", null]},
+                  "threshold": {"type": ["number", "null"]}, "actual": {"type": ["number", "null"]}
+                }
+              }
+            }
+          }
+        },
+        "status": {"enum": ["PASSED", "FAILED", "PENDING", "STALE", "UNAVAILABLE", "UNKNOWN"]},
+        "problem": {"type": ["string", "null"]},
+        "availableMetrics": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+        "metrics": {
+          "type": "object", "additionalProperties": false,
+          "required": ["bugs", "vulnerabilities", "code_smells", "reliability_rating", "security_rating", "sqale_rating", "coverage", "duplicated_lines_density"],
+          "properties": {
+            "bugs": {"$ref": "#/$defs/optionalCount"}, "vulnerabilities": {"$ref": "#/$defs/optionalCount"},
+            "code_smells": {"$ref": "#/$defs/optionalCount"}, "security_rating": {"$ref": "#/$defs/rating"},
+            "reliability_rating": {"$ref": "#/$defs/rating"}, "sqale_rating": {"$ref": "#/$defs/rating"},
+            "coverage": {"$ref": "#/$defs/percent"}, "duplicated_lines_density": {"$ref": "#/$defs/percent"}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "time": {"type": "string", "format": "date-time"},
+    "revision": {"type": ["string", "null"], "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"},
+    "count": {"type": "integer", "minimum": 0},
+    "optionalCount": {"type": ["integer", "null"], "minimum": 0},
+    "rating": {"type": ["integer", "null"], "minimum": 1, "maximum": 5},
+    "percent": {"type": ["number", "null"], "minimum": 0, "maximum": 100}
+  }
+}

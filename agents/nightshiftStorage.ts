@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { repair } from "./repair.ts";
+import type { GitState, Quality } from "../integrations/sonarCloud.ts";
 import { runAdapter, shiftLock } from "./python.ts";
 import { writeAtomic } from "./storage.ts";
 
@@ -34,11 +35,13 @@ export type Shift = {
   operatingMs: number; idleMs: number; auditMs: number; agentMs: number;
   calls: Record<Call, number>; nextDueMs: number; round: number; jobs: Job[]; events: ShiftEvent[];
   authorUntil?: number;
+  gitAtStart?: GitState;
+  quality?: Quality;
 };
 export const newId = () => randomBytes(16).toString("hex");
 export const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 export const validId = (id: string) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
-export const jobId = (s: Shift, round: number, target: Target) => digest([s.id, s.snapshot, round, target]);
+export const jobId = (s: Pick<Shift, "id" | "snapshot">, round: number, target: Target) => digest([s.id, s.snapshot, round, target]);
 
 export function validateConfig(c: Config) {
   const valid = (n: number, min: number, max: number) => Number.isSafeInteger(n) && n >= min && n <= max;
@@ -51,8 +54,16 @@ export function validateConfig(c: Config) {
   }
 }
 
+function createDir(path: string, mode = 0o700) {
+  try {
+    mkdirSync(path, { mode });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+}
+
 function safeDir(path: string, create: boolean, ownerOnly = true) {
-  if (create) mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (create) createDir(path, 0o700);
   const info = lstatSync(path);
   if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & (ownerOnly ? 0o077 : 0o022))) {
     throw new Error("Unsafe directory");
@@ -64,10 +75,12 @@ export function shiftDirectory(id: string, create = false, reports = false) {
   const base = reports ? "runs" : ".omega";
   safeDir(base, create, !reports);
   const parent = join(base, "nightshift");
-  safeDir(parent, create);
+  safeDir(parent, create, !reports);
   const path = join(parent, id);
+  // Published historical directories may be 0755 for read-only inspection, while
+  // writable runtime destinations and private state always require 0700.
   if (create && !reports) mkdirSync(path, { mode: 0o700 });
-  safeDir(path, create && reports);
+  safeDir(path, create && reports, !reports || create);
   return path;
 }
 

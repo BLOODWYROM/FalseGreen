@@ -6,7 +6,7 @@ FalseGreen is a project for the WeMakeDevs Night Shift Hackathon 2026. Its goal
 is to find changes that slip past a passing Python test suite, generate regression
 tests for them, and report verified gaps overnight.
 
-## Milestone 3: mutation testing and Omega review
+## Mutation testing and Omega review
 
 FalseGreen now runs a selected pytest suite against a clean copy of a Python
 module, then changes one comparison at a time and reruns the suite. For example,
@@ -16,8 +16,9 @@ the change may be equivalent or the code may never run.
 
 The Python CLI produces per-run reports without model or cloud credentials.
 An optional Omega team reviews one eligible survivor and proposes a structured
-case. It does not execute proposals, edit tests, verify a gap, schedule an
-overnight run or build a dashboard.
+case. Independent verification and overnight scheduling are separate stages.
+[SonarQube Cloud](#sonarqube-cloud-and-release-readiness) reports commit quality
+alongside, not in place of, the regression evidence.
 
 ## Architecture
 
@@ -397,16 +398,174 @@ mutants each; engine modules run up to ten. All have a 45-second engine budget,
   workers and an accelerated idle clock. Its `offline-test` reports are not live
   unattended-runtime evidence.
 
+## SonarQube Cloud and release readiness
+
+M6 reads [FalseGreen on SonarQube Cloud](https://sonarcloud.io/project/overview?id=BLOODWYROM_FalseGreen)
+(`BLOODWYROM_FalseGreen`, `main`) from the checkout root. Public reads need no
+credentials. If access requires authentication, inject `SONAR_TOKEN` with
+**Browse** permission through a secret manager into the process environment.
+No `.env` file is loaded. Never pass a token on the command line. A supplied
+token is used as a [Bearer header](https://docs.sonarsource.com/sonarqube-cloud/appendices/web-api);
+a rejected token is not retried anonymously.
+
+```sh
+npm run sonar:status                        # read only, human-readable
+npm run --silent sonar:status -- --json     # one JSON document on stdout
+npm run sonar:report                        # also publish a new JSON/Markdown pair
+# Use the completed shift ID from the original morning report:
+read -r SHIFT_ID
+npm run --silent sonar:report -- --shift "$SHIFT_ID" --json
+```
+
+Both commands accept `--json` and `--shift <32 lowercase hex characters>`.
+`status` writes no evidence. `report` prints the destination to stderr and
+atomically publishes `quality.json` and `quality.md` together under a unique,
+owner-only `quality-reports/<uuid>/` directory, even for an unavailable gate.
+`--shift` reads only the completed public `runs/nightshift/<id>/summary.json`.
+It never resumes work or updates that directory, private checkpoints or
+`reports/`. The **post-run supplement** records its own retrieval time and
+checkout revision separately from shift completion. Older summaries have no
+Git binding: the scheduler's snapshot digest is **not** a commit SHA.
+
+### Workflow evidence consistency and permissions
+
+Before a shift summary can support a release decision, `workflowEvidence()`
+reconstructs and reconciles the public ledger instead of trusting declared
+totals:
+
+- **Job identity and ordering:** every job must have required fields, a valid
+  unique 64-hex identity reconstructed from the shift ID, top-level snapshot,
+  round and target, valid unique 32-hex `reportId` and `applicationId` values,
+  configured target membership, round ordering and a complete audit.
+- **Mutation identity:** on one snapshot, completed rounds for a target must
+  repeat the same IDs in source order, though outcomes may change. IDs are
+  path-specific and cannot be shared across targets. The audit cap is 10
+  trials, or 32 for `regression` and `omega_reports`. The summary alone cannot
+  establish how many mutations discovery found before applying that cap.
+- **Mutation scoring:** null, malformed and incomplete trials are rejected.
+  Trial classifications must match `engine/scoring.py` (`DETECTED` with
+  `ASSERTION_FAILED`, `SURVIVED` with `PASSED`, and `INCONCLUSIVE` with any
+  valid `Outcome`, preserving collection and evidence mismatches). Per-audit
+  counts, aggregate `mutations`, `coverage` and each configured `byTarget` row
+  must match the trials, including unique and repeated IDs, survivors,
+  inconclusive outcomes and changes since the preceding audit of that target.
+  `verifiedMutations` and `unresolved` are cross-checks, not proof of a gap.
+- **Call budgets:** Scout plus Reviewer reservations must match `modelCalls`;
+  Author reservations must match `authorCalls`. Both totals must fit their
+  respective limits. Offers and alternative reviews constrain the reservation
+  counts; JSON retries consume model budget. A reservation does not prove a
+  successful request.
+- **Verification receipts:** candidates, offered IDs, primary/alternative
+  receipt paths, application IDs, supervised 18-check matrices and resolution
+  outcomes (`NO_CANDIDATE`, `ALREADY_OBSERVED`, `DETERMINISTIC_ONLY`,
+  `BUDGET_EXHAUSTED`, primary `INCONCLUSIVE` followed by alternative
+  `VERIFIED`) must agree. Survival alone is never treated as `VERIFIED`.
+- **Timing and completion:** `operatingMs` must be positive and satisfy the
+  configured `durationMinutes` (short smoke and development shifts remain
+  valid; there is no hardcoded six-hour minimum). Live timestamps, `elapsedMs`,
+  stage durations and `nextDueMs` must agree with serial execution. At most
+  `ceil(durationMinutes / intervalMinutes)` complete rounds can start. Slow
+  work can mean fewer rounds, and a final admitted round can finish late.
+  Operating time before and after final admission must fit those wall-clock
+  windows within one second. Recovery downtime does not count as operation.
+  Offline tests use virtual clocks and cannot establish release readiness.
+
+Git-bound summaries must supply the current counters, coverage and job ID
+lists. Contradictions prevent `READY`; an unreadable or structurally invalid
+summary can instead fail the CLI check (exit 64). This checks consistency of
+one public summary. It does not authenticate the ledger, open referenced
+receipts or rerun verification.
+
+**Fresh checkout compatibility and permissions:** Git checkouts create normal
+`0755` directories and `0644` files. Read-only inspection via `readWorkflow()`
+accepts owned published `runs/nightshift/<id>/` directories with `0755` (or
+`0700`) and owned regular `summary.json` files with `0644` (or `0600`), while
+rejecting group/world-writable modes (`0775`/`0664` and looser), symlinks,
+ownership mismatches and path traversal. New runtime shifts created beneath a
+`0755` `runs/nightshift/` parent receive fresh owner-only `0700` directories;
+existing `0755` historical directories are never rewritten, `chmod`-ed or used
+as writable runtime destinations. `.omega/`, checkpoints, locks,
+`quality-reports/` and new runtime evidence always require owner-only
+`0700`/`0600` permissions.
+
+**Historical evidence limitations:** historical summaries predating M6 remain
+readable without Git revision binding (and pre-coverage summaries without
+`coverage`, `byTarget`, `jsonRetries`, `verifiedMutations` or `unresolved` remain
+readable). The report uses available jobs, trials and verification receipts;
+it never invents a missing revision or counts an unsupported claim as verified.
+Without `gitAtStart`, `revision` and `cleanStart` are `null`. Even a consistent
+ledger then requires `NEEDS_REVIEW` or, for a failed gate or workflow, `BLOCKED`.
+A post-run check is not a historical Cloud scan.
+
+### What the exit code means
+
+| Exit | Quality status | Interpretation / action |
+| ---: | --- | --- |
+| 0 | `PASSED` | Cloud `OK` for this exact HEAD. Check `readiness` separately. |
+| 1 | `FAILED` | Matching gate failed. Address the reported conditions and reanalyze. |
+| 2 | `PENDING` | No completed main analysis yet. Check again later. |
+| 3 | `STALE` | Latest analyzed SHA differs. Wait for the expected main commit. |
+| 4 | `UNAVAILABLE` | HTTP, authentication, network or timeout error. Check access and rate limits. |
+| 5 | `UNKNOWN` | Missing revision, invalid payload, undecided gate, changing HEAD or analysis. Recheck. |
+| 64 | CLI error | Check arguments, completed shift evidence and output permissions. |
+
+The client reads the [latest main analysis](https://api-docs.sonarsource.com/content/cloud/v1/openapi/apiproject_analyses/api_project_analyses_search),
+requests the [gate by analysis ID](https://api-docs.sonarsource.com/content/cloud/v1/openapi/apiqualitygates/api_qualitygates_project_status),
+reads [main-branch measures](https://api-docs.sonarsource.com/content/cloud/v1/openapi/apimeasures/api_measures_component)
+and rechecks the analysis and local Git state. It discards mixed observations.
+Measures are branch-scoped, **not** pinned to the analysis. Missing metrics are
+`null`, not zero; `availableMetrics` lists actual values. Ratings 1–5 render as
+A–E. Dirty tracked, staged or untracked files are reported separately and are
+not assessed by the gate. This requires POSIX and `/usr/bin/git`. The check
+cannot tell whether a newer scan is queued, or validate changes made after it.
+
+New live shifts check once at completion and save a **Code Quality and Release
+Readiness** section and `summary.json.codeQuality`. Offline shifts,
+`nightshift:status` and report rendering never request Cloud data. The [v1 JSON contract](docs/quality-v1.schema.json)
+applies to that object when present, CLI JSON and supplemental JSON.
+
+- `BLOCKED`: a failed gate/condition or workflow failure needs remediation.
+- `READY`: a genuine `PASSED` gate (`OK`, zero failed conditions), exact
+  matching Git revision, clean working tree, matching clean-start workflow
+  revision, complete and internally consistent live workflow evidence, zero
+  workflow failures and no unresolved survivors, verified gaps, inconclusive
+  mutations or outstanding verifications. Human review is still required. The
+  gate does not prove mutation coverage.
+- `NEEDS_REVIEW`: everything else, including a standalone pass, dirty tree,
+  unknown shift revision, historical summaries without Git binding, or
+  malformed/incomplete evidence. No automatic merge, deployment or test
+  installation follows any decision.
+
+Only HTTPS GETs to the fixed Cloud host are used, with redirects rejected,
+5 seconds per attempt, a 512 KiB response limit and at most one retry after
+one second for transient failures. Longer `Retry-After` delays are left to the
+caller. Reports contain selected fields and safe error codes, not response
+bodies, credentials, prompts, source, private checkpoints or request headers.
+Review project, revision and shift identifiers before sharing. The integration
+does not trigger scans, upload coverage or change quality rules or gates.
+
 ## Verify locally
+
+Judge and developer reproduction from a clean checkout (offline, no model or
+Cloud credentials required):
+
+```sh
+git diff --check
+.venv/bin/python -m pytest -q
+.venv/bin/python -m ruff check .
+npm run typecheck
+npm run test:omega
+npm run test:nightshift
+npm run test:sonar  # mocked HTTP, temporary evidence directories, no credentials
+```
+
+For full Python branch coverage and formatting checks:
 
 ```sh
 python -m pip check
 pytest --cov --cov-report=term-missing --cov-report=xml
 ruff check engine tests
 ruff format --check engine tests
-npm run typecheck
-npm run test:omega
-npm run test:nightshift
 ```
 
 The Omega tests use fresh Python reports and a test-only offline transport.
@@ -414,8 +573,7 @@ They exercise process restart, interruption during review, input isolation,
 invalid evidence, private persistence and call limits without needing a key.
 
 The pytest command measures branch coverage and writes `coverage.xml` locally.
-SonarQube Cloud is the planned quality gate. This milestone does not upload
-coverage, run a cloud analysis or change any quality gate.
+This local file is not a Cloud coverage measurement.
 
 ## Credentials and version control
 
@@ -427,10 +585,12 @@ scanner: inspect `git status --short` and `git diff --cached` before committing.
 
 ## Tooling disclosure
 
-Tirion is the primary coding agent. ChatGPT assists with planning and technical
-guidance. Python, pytest, pytest-cov, Pydantic and Ruff support the deterministic
-engine. TypeScript uses strict checks and the official `@future-agi/omega-core`,
-`@future-agi/omega-sdk` and `@future-agi/omega-memory` packages.
+Tirion is the primary coding agent, currently running GPT-6.2 Sol. Omega is the
+agent runtime. ChatGPT assists with planning, independent review, validation
+and troubleshooting. Python, pytest, pytest-cov, Pydantic and Ruff support the
+deterministic engine. TypeScript uses strict checks and the official
+`@future-agi/omega-core`, `@future-agi/omega-sdk` and `@future-agi/omega-memory`
+packages.
 
 ## License
 
