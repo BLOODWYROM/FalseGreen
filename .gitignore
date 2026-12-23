@@ -38,6 +38,7 @@ checkpoint.*
 /reports/*
 !/reports/.gitkeep
 /quality-reports/
+/dashboard/snapshots/
 .scannerwork/
 .sonar/
 

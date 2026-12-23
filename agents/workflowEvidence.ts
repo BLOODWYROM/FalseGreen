@@ -365,13 +365,13 @@ function validateJob(job: Record<string, unknown>, index: number, shiftId: strin
 }
 
 function validateTiming(data: Record<string, unknown>, config: Config, jobs: Record<string, unknown>[],
-  startedMs: number | null, updatedMs: number): boolean {
+  startedMs: number | null, updatedMs: number, live: boolean): boolean {
   if (startedMs === null || updatedMs < startedMs) return false;
   const { elapsedMs, operatingMs, auditMs, agentMs, idleMs, nextDueMs } = data;
   const end = config.durationMinutes * 60_000;
   const interval = config.intervalMinutes * 60_000;
   if (elapsedMs !== updatedMs - startedMs || !posInt(operatingMs) || operatingMs < end
-      || operatingMs > elapsedMs + liveClockToleranceMs) return false;
+      || (live && operatingMs > elapsedMs + liveClockToleranceMs)) return false;
   if (!nonNegInt(auditMs) || !nonNegInt(agentMs) || !nonNegInt(idleMs)
       || auditMs + agentMs + idleMs > operatingMs) return false;
   const restarts = parseStringArray(data.restarts);
@@ -394,7 +394,7 @@ function validateTiming(data: Record<string, unknown>, config: Config, jobs: Rec
   let previousEnd = startedMs;
   for (let i = 0; i < jobs.length; i += width) {
     const start = parseTimestamp(jobs[i]!.scheduledAt);
-    if (start === null || start < previousEnd || start + liveClockToleranceMs < previousStart + interval) return false;
+    if (start === null || start < previousEnd || (live && start + liveClockToleranceMs < previousStart + interval)) return false;
     previousStart = start;
     let scheduled = start;
     let firstEnd: number | undefined;
@@ -409,7 +409,7 @@ function validateTiming(data: Record<string, unknown>, config: Config, jobs: Rec
     if (firstEnd === undefined || scheduled > firstEnd) return false;
     // Both operating segments must fit their wall-clock windows. Downtime can
     // lengthen either window; it never adds operating time to the ledger.
-    if (i + width === jobs.length && (lastAdmission > start - startedMs + liveClockToleranceMs
+    if (live && i + width === jobs.length && (lastAdmission > start - startedMs + liveClockToleranceMs
         || operatingMs - lastAdmission > updatedMs - scheduled + liveClockToleranceMs)) return false;
   }
   return true;
@@ -496,6 +496,11 @@ function parseGitStart(data: Record<string, unknown>, snapshot: string | null): 
 // Summaries predating M6 have a content digest, not a Git revision. Never
 // infer a Git binding from it, even if both are 64 hexadecimal characters.
 export function workflowEvidence(input: unknown, shiftId: string): Workflow {
+  return inspectWorkflow(input, shiftId).workflow;
+}
+
+// A well-formed offline ledger can be explored, but never establishes live completion.
+export function inspectWorkflow(input: unknown, shiftId: string): { consistent: boolean; workflow: Workflow } {
   const data = record(input);
   const updatedMs = parseTimestamp(data.updatedAt);
   if (!validId(shiftId) || data.shift_id !== shiftId || data.status !== "completed" || updatedMs === null) {
@@ -516,9 +521,9 @@ export function workflowEvidence(input: unknown, shiftId: string): Workflow {
   const startedMs = parseTimestamp(data.startedAt);
   const git = parseGitStart(data, snapshot);
 
-  let complete = live && snapshot !== null && config !== null && git.valid
+  let complete = (live || data.mode === "offline-test") && snapshot !== null && config !== null && git.valid
     && validateReservations(data, jobs, config, calls, git.present)
-    && validateTiming(data, config, jobs, startedMs, updatedMs)
+    && validateTiming(data, config, jobs, startedMs, updatedMs, live)
     && jobs.length === data.scheduled && jobs.length === data.completed
     && jobs.length === data.audits && pending.length === 0;
 
@@ -599,16 +604,17 @@ export function workflowEvidence(input: unknown, shiftId: string): Workflow {
   const failures = validateFailures(rawFailures, failedJobIds);
   if (!failures.valid) complete = false;
 
-  return {
+  const workflow = {
     shiftId,
     completedAt: new Date(updatedMs).toISOString(),
     revision: git.revision,
     cleanStart: git.cleanStart,
-    complete,
+    complete: live && complete,
     failures: Math.max(failures.count, failedJobIds.size),
     unresolved: actualUnresolved.length,
     verifiedGaps: actualVerified.size,
     inconclusiveMutations: Math.max(mutations.inconclusive, totalInconclusive),
     outstandingVerifications,
   };
+  return { consistent: complete, workflow };
 }

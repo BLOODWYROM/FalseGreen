@@ -6,6 +6,28 @@ FalseGreen is a project for the WeMakeDevs Night Shift Hackathon 2026. Its goal
 is to find changes that slip past a passing Python test suite, generate regression
 tests for them, and report verified gaps overnight.
 
+## Judge quick start · overnight evidence dashboard
+
+Follow [Setup](#setup) first. From the repository root:
+
+```sh
+npm run dashboard:dev
+```
+
+Open **http://127.0.0.1:5173/**. No credentials, model calls, scheduler or
+Cloud connection are needed. On a machine with completed evidence, select a
+shift. Start at **Overview → View verification evidence**, compare Primary with
+Alternative, then open **Code Quality** to see what the gate actually covers.
+**Mutation Explorer** groups repeated trials; **Agent Workflow** and **Execution
+Timeline** show what was reserved and when. **Morning Report** prints, saves to
+PDF via the browser, or downloads a sanitized Markdown or JSON copy.
+
+A fresh checkout has **no run data**. The empty state is intentional. To inspect
+an existing run, restore only its published artifacts from a trusted archive in
+a fresh checkout, preserving the paths and permissions below. Do not copy private
+Omega state or overwrite an existing run. Restart the dashboard after loading
+artifacts. There is no simulated shift or automatic scheduler startup.
+
 ## Mutation testing and Omega review
 
 FalseGreen now runs a selected pytest suite against a clean copy of a Python
@@ -59,7 +81,7 @@ python -m pip install -r requirements.txt
 npm ci
 ```
 
-In a new shell, activate `.venv` again. No `.env` file is needed for this milestone.
+In a new shell, activate `.venv` again. No `.env` file is needed for the dashboard.
 
 ## Reproduce a mutation experiment
 
@@ -544,6 +566,73 @@ bodies, credentials, prompts, source, private checkpoints or request headers.
 Review project, revision and shift identifiers before sharing. The integration
 does not trigger scans, upload coverage or change quality rules or gates.
 
+## Dashboard operation and evidence boundary
+
+```sh
+# Build UI assets only; preview reads local evidence at startup.
+npm run dashboard:build
+npm run dashboard:preview
+# Stop with Ctrl-C before starting another server on the same port.
+# With a completed run available, enter its 32-character lowercase hex ID:
+read -r SHIFT_ID
+npm run dashboard:export -- --shift "$SHIFT_ID"
+npm run dashboard:preview -- --shift "$SHIFT_ID"
+```
+
+Both servers default to all valid completed shifts, newest first. Repeat
+`--shift ID` to restrict the server or export to several IDs. A bad explicit
+selection fails; discovery omits invalid shifts and counts rejections. The
+browser shift selector picks from the in-memory snapshot, not arbitrary paths.
+The reload button reloads that snapshot. Restart the process to pick up new
+evidence. Development watches UI builds; reload after a rebuild. Production
+assets live under ignored `dashboard/ui/dist/`. The optional export atomically
+replaces only `dashboard/snapshots/evidence.json` (private, ignored, version 1).
+It is for inspection or controlled transfer; the servers never trust an old
+export as their input.
+
+- `dashboard/project.ts` reuses `agents/workflowEvidence.ts` to reconcile
+  `runs/nightshift/<shift-id>/summary.json` against job identities, target and
+  trial counts, timings, reservations and verdicts. Live-origin **Completed** is
+  history, not a running agent. Offline tests cannot establish live completion.
+  `events.jsonl` in that directory supplies timestamped stages; absent logs are
+  labeled unavailable, malformed or inconsistent logs reject the selection.
+  Operating time includes idle waits, **not** just model inference. Elapsed time
+  can also include downtime. Reservations are not successful response counts.
+- Each mutation ID is one identity; later observations measure stability. A
+  survivor passed at least once, not necessarily on every round. Verified gaps
+  require recorded verification; other survivors are leads, not defects. The
+  report scores conclusive observations only, as in [scoring](#reproduce-a-mutation-experiment).
+- `dashboard/details.ts` and `metadata.py` check public `runs/<report-id>/summary.json`
+  and `mutations.json` against the audit digest and discovery on the catalog
+  source. Python treats that source as data. Only matched IDs, locations and
+  safe comparisons or operators are shown. A changed checkout, missing Python
+  environment or missing audit can leave metadata unavailable. Validated public
+  `reports/<application-id>/repair*.json` receipts supply actual check rows.
+  Without matching details only the summary verdict is shown. Neither the
+  original Markdown nor generated test code is served or installed.
+- `dashboard/quality.ts` validates the embedded completion check and private
+  `quality-reports/<uuid>/quality.json` supplements with Ajv, the M6 schema,
+  fixed project identity, full reconciled workflow and M6 release policy. The
+  newest valid matching post-run retrieval is shown separately. A passed gate
+  describes its analyzed revision, not uncommitted work. Unbound historical
+  shifts, unresolved findings and inconclusive trials can still require review.
+  Missing coverage is not zero. For an **optional online** refresh, use
+  `npm run sonar:report -- --shift "$SHIFT_ID"` as described in
+  [SonarQube Cloud](#sonarqube-cloud-and-release-readiness), then restart the
+  server. That CLI creates a new supplement; the dashboard never calls it.
+
+The React UI uses local assets and text rendering, not raw report HTML. The
+loopback-only server has exact GET routes for the index, icon, built JS/CSS and the
+sanitized snapshot. It is not a general file server or live proxy. Use a trusted
+POSIX checkout: readers require current-user ownership, reject links and group
+or world writes, and require private quality directories/files (0700/0600).
+Bounds include 32 MB per summary, 16 MB and 50,000 lines per timeline and 64 MB
+of projected shifts. Only completed consistent ledgers are supported; no live
+monitoring or private recovery reconstruction. Validation detects inconsistencies,
+not forgery by someone controlling all inputs. Other local processes can access
+the loopback port. Review IDs, relative locations, comparisons and revision
+metadata before sharing any download. Do not expose the service externally.
+
 ## Verify locally
 
 Judge and developer reproduction from a clean checkout (offline, no model or
@@ -557,6 +646,9 @@ npm run typecheck
 npm run test:omega
 npm run test:nightshift
 npm run test:sonar  # mocked HTTP, temporary evidence directories, no credentials
+npm run dashboard:check
+npm run test:dashboard  # isolated temporary fixtures, no live requests
+npm run dashboard:build
 ```
 
 For full Python branch coverage and formatting checks:
@@ -585,8 +677,8 @@ scanner: inspect `git status --short` and `git diff --cached` before committing.
 
 ## Tooling disclosure
 
-Tirion is the primary coding agent, currently running GPT-6.2 Sol. Omega is the
-agent runtime. ChatGPT assists with planning, independent review, validation
+Tirion is the primary coding agent. Omega is the agent runtime.
+React, Vite, Lucide and local CSS/SVG power the read-only dashboard. ChatGPT assists with planning, independent review, validation
 and troubleshooting. Python, pytest, pytest-cov, Pydantic and Ruff support the
 deterministic engine. TypeScript uses strict checks and the official
 `@future-agi/omega-core`, `@future-agi/omega-sdk` and `@future-agi/omega-memory`

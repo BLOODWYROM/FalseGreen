@@ -1,6 +1,8 @@
 {
   "compilerOptions": {
     "target": "ES2023",
+    "jsx": "react-jsx",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["node"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
@@ -15,5 +17,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["agents/**/*.ts", "integrations/**/*.ts", "tests/**/*.ts"]
+  "include": ["agents/**/*.ts", "integrations/**/*.ts", "tests/**/*.ts", "dashboard/**/*.ts", "dashboard/**/*.tsx"]
 }

@@ -20,17 +20,29 @@
     "test:nightshift": "node --test tests/nightshift.test.ts",
     "sonar:status": "node agents/sonar.ts status",
     "sonar:report": "node agents/sonar.ts report",
-    "test:sonar": "node --test tests/sonar.test.ts"
+    "test:sonar": "node --test tests/sonar.test.ts",
+    "dashboard:export": "node dashboard/export.ts",
+    "dashboard:dev": "node dashboard/server.ts dev",
+    "dashboard:build": "node dashboard/server.ts build",
+    "dashboard:preview": "node dashboard/server.ts preview",
+    "dashboard:check": "tsc --noEmit -p dashboard/tsconfig.json",
+    "test:dashboard": "node --test tests/dashboard*.test.ts"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.8.0",
     "@future-agi/omega-memory": "1.8.0",
-    "@future-agi/omega-sdk": "1.8.0"
+    "@future-agi/omega-sdk": "1.8.0",
+    "lucide-react": "1.95.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@types/node": "22.20.8",
     "ajv": "8.20.0",
     "ajv-formats": "2.1.1",
-    "typescript": "7.1.2"
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.5"
   }
 }
