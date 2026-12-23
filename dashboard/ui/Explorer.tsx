@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, BadgeCheck, ChevronLeft, ChevronRight, FileCode2, Search, X } from "lucide-react";
 import type { Evidence, Mutation } from "../types.ts";
 import { Copy, Diff, number } from "./common.tsx";
+import { sortedFilterOptions } from "./format.ts";
 import "./explore.css";
 
 export function SearchBox({ label, value, change }: { label: string; value: string; change: (value: string) => void }) {
@@ -105,7 +106,7 @@ const defaults = { search: "", target: "", outcome: "", verification: "" };
 export function Explorer({ data, selected }: { data: Evidence; selected: string }) {
   const [filters, setFilters] = useState(defaults);
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>({ key: "survived", descending: true });
-  const targets = useMemo(() => [...new Set(data.mutations.map(m => m.target))].sort(), [data]);
+  const targets = useMemo(() => sortedFilterOptions(data.mutations.map(m => m.target)), [data]);
   const matches = useMemo(() => {
     const search = filters.search.trim().toLowerCase();
     const filtered = data.mutations.filter(m => {
@@ -159,7 +160,7 @@ export function Explorer({ data, selected }: { data: Evidence; selected: string 
       {controls}
     </div>
     {!rows.length ? <p className="mx-empty">{data.mutations.length ? "No mutations match these filters." : "No mutations recorded for this shift."}</p> :
-      <div className="mx-scroll" role="region" tabIndex={0} aria-label="Sortable mutation table">
+      <div className="mx-scroll" role="region" aria-label="Sortable mutation table">
         <table>
           <thead><tr>{(Object.keys(columns) as SortKey[]).map(key => {
             const active = key === sort.key;

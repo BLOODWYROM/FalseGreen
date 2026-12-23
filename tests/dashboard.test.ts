@@ -12,7 +12,7 @@ import { publish, selection, snapshot } from "../dashboard/export.ts";
 import { readText } from "../dashboard/files.ts";
 import { projectShift } from "../dashboard/project.ts";
 import { serve } from "../dashboard/server.ts";
-import { detection, duration, observations, shiftLabel } from "../dashboard/ui/format.ts";
+import { detection, duration, observations, shiftLabel, sortedFilterOptions } from "../dashboard/ui/format.ts";
 
 const network = mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected request"); });
 after(() => { network.mock.restore(); assert.equal(network.mock.callCount(), 0); });
@@ -483,6 +483,14 @@ test("loopback handler never dispatches arbitrary paths, origins or writes", t =
     assert.equal(serve({ ...request, url }, "{}").status, 404);
   }
   assert.equal(serve({ ...request, url: "/assets/link.js" }, "{}").status, 404);
+});
+
+test("target and stage filters list distinct names alphabetically without reordering evidence", () => {
+  const targets = Object.freeze(["regression", "omega_reports", "isolation", "regression", "policies"]);
+  const stages = Object.freeze(["start", "audit", "reviewer", "review", "audit", "alternative"]);
+  assert.deepEqual(sortedFilterOptions(targets), ["isolation", "omega_reports", "policies", "regression"]);
+  assert.deepEqual(sortedFilterOptions(stages), ["alternative", "audit", "review", "reviewer", "start"]);
+  assert.deepEqual(sortedFilterOptions([]), []);
 });
 
 test("format durations and exclude inconclusive observations from score denominators", () => {

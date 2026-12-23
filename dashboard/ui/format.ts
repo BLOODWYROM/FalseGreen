@@ -16,6 +16,9 @@ export const shiftLabel = (mode: Evidence["mode"]) => mode === "live" ? "Live sh
 export const detection = (c: Counts) => c.detected + c.survived ? 100 * c.detected / (c.detected + c.survived) : null;
 export const observations = (c: Counts) => c.detected + c.survived + c.inconclusive;
 export const latestQuality = (d: Evidence) => d.supplement ?? d.completion;
+export function sortedFilterOptions(names: readonly string[]): string[] {
+  return [...new Set(names)].sort((a: string, b: string) => a.localeCompare(b));
+}
 export const orderedCases = (d: Evidence) => [...d.investigations].sort((a, b) => Number(b.result === "VERIFIED") - Number(a.result === "VERIFIED"));
 export function recommendations(d: Evidence) {
   const actions = [...(latestQuality(d)?.actions ?? ["Collect a matching quality report before a release decision."])];

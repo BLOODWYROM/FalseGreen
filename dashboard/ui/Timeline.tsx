@@ -3,6 +3,7 @@ import { ChevronRight, Clock3, RotateCcw } from "lucide-react";
 import type { Evidence } from "../types.ts";
 import { Copy, duration, number } from "./common.tsx";
 import { SearchBox, usePages } from "./Explorer.tsx";
+import { sortedFilterOptions } from "./format.ts";
 
 type Event = NonNullable<Evidence["events"]>[number];
 type EventRow = { index: number; first: Event; members: Event[]; durationMs: number };
@@ -77,7 +78,7 @@ export function Timeline({ data }: { data: Evidence }) {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   }), [local]);
   const events = useMemo(() => (data.events ?? []).slice().sort((a, b) => Date.parse(a.utc) - Date.parse(b.utc)), [data.events]);
-  const stages = useMemo(() => [...new Set(events.map(event => event.stage))].sort(), [events]);
+  const stages = useMemo(() => sortedFilterOptions(events.map(event => event.stage)), [events]);
   const groups = useMemo(() => eventRows(events, collapse), [events, collapse]);
   const filtered = useMemo(() => {
     const search = query.trim().toLowerCase();
