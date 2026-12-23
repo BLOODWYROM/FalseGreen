@@ -23,6 +23,7 @@
     "test:sonar": "node --test tests/sonar.test.ts",
     "dashboard:export": "node dashboard/export.ts",
     "dashboard:dev": "node dashboard/server.ts dev",
+    "dashboard:judge": "node dashboard/server.ts judge",
     "dashboard:build": "node dashboard/server.ts build",
     "dashboard:preview": "node dashboard/server.ts preview",
     "dashboard:check": "tsc --noEmit -p dashboard/tsconfig.json",

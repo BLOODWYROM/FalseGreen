@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { lstatSync } from "node:fs";
 import { selection, snapshot } from "./export.ts";
 import { directories, readText } from "./files.ts";
 
 // Vite compiles the UI, but never serves source modules or the repository.
-// Both modes use the same small, exact-route loopback server.
+// All modes use the same small, exact-route loopback server.
 const host = "127.0.0.1";
 const port = 5173;
 const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
@@ -41,11 +42,23 @@ export function serve(req: Pick<IncomingMessage, "headers" | "method" | "url">, 
   }
 }
 
-export function localServer(ids?: string[]) {
+// Pin the one reviewed projection, not a directory of user-supplied exports.
+// Judge mode must never fall back to the operator's local evidence.
+export function judgeEvidence(): string {
+  const data = readText("docs/overnight.json", 2_000_000);
+  const digest = createHash("sha256").update(data).digest("hex");
+  if (digest !== "032d52716c16381a6a1198b2388951c8e51058a638356c8016ca42162c3daaa5") {
+    throw new Error("Reviewed evidence checksum mismatch");
+  }
+  return data;
+}
+
+export function localServer(ids?: string[] | "judge") {
   // Only the operator's CLI arguments select files. Never resolve a URL as a path.
-  const data = JSON.stringify(snapshot(ids));
+  const data = ids === "judge" ? judgeEvidence() : JSON.stringify(snapshot(ids));
   return createServer((req, res) => {
     const { status, mime, text } = serve(req, data);
+    if (ids === "judge" && mime === "application/json") res.setHeader("X-FalseGreen-Evidence", "reviewed");
     if (mime) res.setHeader("Content-Type", `${mime}; charset=utf-8`);
     res.writeHead(status, policies).end(text);
   });
@@ -54,7 +67,8 @@ export function localServer(ids?: string[]) {
 async function run() {
   const [mode, ...args] = process.argv.slice(2);
   const ids = selection(args);
-  if (mode !== "build" && mode !== "dev" && mode !== "preview") throw new Error("Unknown mode");
+  if (mode !== "build" && mode !== "dev" && mode !== "preview" && mode !== "judge") throw new Error("Unknown mode");
+  if (mode === "judge" && ids) throw new Error("Judge mode takes no arguments");
   directories("dashboard/ui");
   if (lstatSync("dashboard/ui/dist", { throwIfNoEntry: false })) directories("dashboard/ui/dist");
   if (mode !== "preview") {
@@ -63,13 +77,13 @@ async function run() {
       build: { watch: mode === "dev" ? {} : null } });
   }
   if (mode !== "build") {
-    localServer(ids).listen(port, host, () => console.log(`FalseGreen: http://${host}:${port}/`));
+    localServer(mode === "judge" ? "judge" : ids).listen(port, host, () => console.log(`FalseGreen: http://${host}:${port}/`));
   }
 }
 
 if (import.meta.main) {
   try { await run(); } catch {
-    console.error("Dashboard unavailable. Check build, selection and local file permissions.");
+    console.error("Dashboard unavailable. Check build, evidence integrity, selection and local file permissions.");
     process.exitCode = 1;
   }
 }

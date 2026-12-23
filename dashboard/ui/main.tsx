@@ -18,7 +18,7 @@ const pages = [
   ["quality", "Code Quality", ShieldCheck], ["report", "Morning Report", FileText],
 ] as const;
 
-function Sidebar({ active, close }: { active: string; close: () => void }) {
+function Sidebar({ active, close, reviewed }: { active: string; close: () => void; reviewed: boolean }) {
   return <aside id="sidebar">
     <a className="brand" href="#overview" onClick={close}><svg viewBox="0 0 36 36" role="img" aria-label="FalseGreen branch mark">
       <path d="M5 18 14 27 31 8 M14 27V10" fill="none" stroke="currentColor" strokeWidth="3.6" strokeLinejoin="round" strokeLinecap="round"/>
@@ -29,7 +29,7 @@ function Sidebar({ active, close }: { active: string; close: () => void }) {
       <Icon/>{title}</a>)}</nav>
     <footer><a href="https://github.com/BLOODWYROM/FalseGreen" target="_blank" rel="noreferrer">GitHub repository <ArrowUpRight/></a>
       <a href={project.url} target="_blank" rel="noreferrer">SonarQube Cloud <ArrowUpRight/></a>
-      <small>Local evidence · Snapshot v1</small></footer>
+      <small>{reviewed ? "Reviewed historical snapshot" : "Local evidence · Snapshot v1"}</small></footer>
   </aside>;
 }
 
@@ -44,18 +44,20 @@ function View({ data, section, id }: { data: Evidence; section: string; id: stri
   }
 }
 
-async function load(): Promise<Snapshot> {
+type DisplaySnapshot = Snapshot & { reviewed: boolean };
+
+async function load(): Promise<DisplaySnapshot> {
   const response = await fetch("/evidence.json", { cache: "no-store", redirect: "error", credentials: "omit" });
   if (!response.ok) throw new Error("Unavailable");
   const result: Snapshot = await response.json();
   if (result.version !== 1 || !Array.isArray(result.shifts)) throw new Error("Invalid snapshot");
-  return result;
+  return { ...result, reviewed: response.headers.get("X-FalseGreen-Evidence") === "reviewed" };
 }
 
 function App() {
   const [hash, setHash] = useState(location.hash);
   const [menu, setMenu] = useState(false);
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<DisplaySnapshot | null>(null);
   const [error, setError] = useState(false);
   const [route, id = ""] = hash.slice(1).split("/");
   const [section, title] = pages.find(p => p[0] === route) ?? pages[0];
@@ -82,7 +84,7 @@ function App() {
   return <div className={`shell ${menu ? "open" : ""}`}>
     <a href="#content" className="skip" onClick={e => { e.preventDefault(); document.getElementById("content")?.focus(); }}>Skip to content</a>
     <button className="toggle" aria-controls="sidebar" aria-expanded={menu} aria-label="Toggle navigation" onClick={() => setMenu(!menu)}>{menu ? <X/> : <Menu/>}</button>
-    <Sidebar active={section} close={() => setMenu(false)}/>
+    <Sidebar active={section} close={() => setMenu(false)} reviewed={snapshot?.reviewed === true}/>
     {menu && <button className="shade" aria-label="Dismiss navigation" onClick={() => setMenu(false)}/>}
     <div className="workspace" inert={menu}>
       <header className="top"><strong>{title}</strong>

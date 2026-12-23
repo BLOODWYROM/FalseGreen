@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +12,9 @@ import { jobId, type Shift } from "../agents/nightshiftStorage.ts";
 import { publish, selection, snapshot } from "../dashboard/export.ts";
 import { readText } from "../dashboard/files.ts";
 import { projectShift } from "../dashboard/project.ts";
-import { serve } from "../dashboard/server.ts";
+import { qualityFor } from "../dashboard/quality.ts";
+import { judgeEvidence, serve } from "../dashboard/server.ts";
+import type { Snapshot } from "../dashboard/types.ts";
 import { detection, duration, observations, shiftLabel, sortedFilterOptions } from "../dashboard/ui/format.ts";
 
 const network = mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected request"); });
@@ -483,6 +486,83 @@ test("loopback handler never dispatches arbitrary paths, origins or writes", t =
     assert.equal(serve({ ...request, url }, "{}").status, 404);
   }
   assert.equal(serve({ ...request, url: "/assets/link.js" }, "{}").status, 404);
+});
+
+test("reviewed overnight artifact matches every original execution log entry in order", () => {
+  const archive: Snapshot = JSON.parse(judgeEvidence());
+  const [shift] = archive.shifts;
+  assert.ok(shift?.events);
+  const shiftId = "f662dddd75326b8297ffcca6efd45591";
+  const raw = readText(`runs/nightshift/${shiftId}/events.jsonl`, 1_000_000);
+  assert.equal(createHash("sha256").update(raw).digest("hex"),
+    "0300973ff5729775afdeddc759944832f4a1eaf4ecfff0b478a7c4651aca30b3");
+  const lines = raw.trimEnd().split("\n");
+  assert.equal(lines.length, shift.events.length);
+  for (const [index, event] of shift.events.entries()) {
+    assert.deepEqual(JSON.parse(lines[index]!), { shift_id: shiftId, mode: shift.mode, ...event });
+  }
+  for (const role of ["scout", "reviewer", "author"] as const) {
+    assert.equal(shift.events.filter(e => e.stage === role && e.result === "reserved").length, shift.calls[role]);
+  }
+});
+
+test("reviewed overnight artifact reconciles jobs, observations, both matrices and saved quality offline", () => {
+  const archive: Snapshot = JSON.parse(judgeEvidence());
+  assert.equal(archive.version, 1);
+  assert.equal(archive.rejected, 0);
+  assert.equal(archive.shifts.length, 1);
+  const [shift] = archive.shifts;
+  assert.ok(shift?.events && shift.supplement);
+  assert.equal(shift.workflow.shiftId, "f662dddd75326b8297ffcca6efd45591");
+  assert.equal(shift.workflow.complete, true);
+  assert.equal(shift.events.at(-1)?.result, "completed");
+  assert.equal(shift.events.reduce((ms, e) => ms + e.durationMs, 0), shift.operatingMs);
+  assert.equal(shift.events.length, 1309);
+  const audits = shift.events.filter(e => e.stage === "audit" && e.result !== "started");
+  const trials = shift.mutations.flatMap(m => m.history);
+  assert.equal(shift.completed, 259);
+  assert.equal(audits.length, shift.completed);
+  assert.deepEqual(new Set(audits.map(e => e.jobId)), new Set(trials.map(o => o.jobId)));
+  assert.equal(new Set(trials.map(o => o.jobId)).size, shift.completed);
+  assert.equal(new Set(shift.mutations.map(m => m.id)).size, 59);
+  assert.equal(trials.length, 2183);
+  assert.equal(trials.filter(o => o.classification === "INCONCLUSIVE").length, 1480);
+  const survivors = shift.mutations.filter(m => m.history.some(o => o.classification === "SURVIVED"));
+  assert.equal(survivors.length, 14);
+  assert.equal(survivors.filter(m => !m.verified).length, shift.workflow.unresolved);
+  const [investigation] = shift.investigations;
+  assert.ok(investigation?.primary?.matrix && investigation.alternative?.matrix);
+  assert.deepEqual(survivors.filter(m => m.verified).map(m => m.id), [investigation.mutationId]);
+  assert.equal(investigation.mutationId, "11a0af6ebf7e836999dc");
+  assert.equal(investigation.primary.verdict, "INCONCLUSIVE");
+  assert.equal(investigation.alternative.verdict, "VERIFIED");
+  for (const matrix of [investigation.primary.matrix, investigation.alternative.matrix]) {
+    assert.equal(matrix.length, 18);
+    assert.equal(new Set(matrix.map(row => `${row.repetition}:${row.run}`)).size, 18);
+    for (const row of matrix) assert.equal(row.matches, row.outcome === row.expected);
+  }
+  assert.equal(investigation.primary.matrix.filter(row => row.matches).length, 12);
+  assert.ok(investigation.alternative.matrix.every(row => row.matches));
+  assert.equal(shift.completion, null);
+  assert.equal(shift.workflow.revision, null);
+  assert.equal(shift.supplement.readiness, "NEEDS_REVIEW");
+  assert.deepEqual(qualityFor(shift.workflow, null, [shift.supplement]).supplement, shift.supplement);
+});
+
+test("judge evidence is isolated from local runs and rejects missing, changed or linked copies", t => {
+  const reviewed = judgeEvidence();
+  fixture(t);
+  mkdirSync("docs");
+  const archive = "docs/overnight.json";
+  assert.throws(judgeEvidence);
+  writeFileSync(archive, reviewed);
+  assert.equal(judgeEvidence(), reviewed);
+  assert.equal(snapshot().shifts[0]?.workflow.shiftId, id);
+  writeFileSync(archive, reviewed.replace("INCONCLUSIVE", "VERIFIED"));
+  assert.throws(judgeEvidence, /checksum mismatch/);
+  rmSync(archive);
+  symlinkSync(`../${file}`, archive);
+  assert.throws(judgeEvidence, /Unsafe file/);
 });
 
 test("target and stage filters list distinct names alphabetically without reordering evidence", () => {

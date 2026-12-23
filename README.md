@@ -2,31 +2,171 @@
 
 **Your tests passed. But would they catch the bug?**
 
-FalseGreen is a project for the WeMakeDevs Night Shift Hackathon 2026. Its goal
-is to find changes that slip past a passing Python test suite, generate regression
-tests for them, and report verified gaps overnight.
+A green build tells you the tests passed, not which mistakes they would catch.
+FalseGreen changes one Python comparison at a time in disposable copies, runs
+pytest, and asks agents to investigate surviving changes. A separate Python
+verifier checks each proposed regression test on both versions before reporting
+a gap. A developer decides what belongs in the maintained suite.
+
+Built by **Aditya Rao** for the **WeMakeDevs NightShift hackathon** ·
+[GitHub](https://github.com/BLOODWYROM/FalseGreen) ·
+[SonarQube Cloud](https://sonarcloud.io/project/overview?id=BLOODWYROM_FalseGreen) ·
+[MIT](LICENSE)
+
+[Results](#recorded-results-not-a-simulation) · [Public evidence](#public-evidence) ·
+[Architecture](#architecture) · [Recovery demo](#separate-recovery-demo) ·
+[Developer setup](#setup) · [Validation](#verify-locally) · [Limitations](#known-limitations)
 
 ## Judge quick start · overnight evidence dashboard
 
-Follow [Setup](#setup) first. From the repository root:
+**One verified gap:** the existing tests passed even when `validate_selection`
+reversed its Python-file check. Compare the two generated proposals to see why
+only the second one caught the change.
+
+Use a current-user-owned POSIX checkout, Node.js 22.18+ and npm. The clone and
+install need network access unless cached. The evidence review runs offline:
+**no Python environment, keys, model calls, Cloud requests or scheduler**.
 
 ```sh
-npm run dashboard:dev
+umask 022
+git clone https://github.com/BLOODWYROM/FalseGreen.git
+cd FalseGreen
+npm ci --include=dev --no-audit --no-fund
+node --test --test-name-pattern='reviewed overnight artifact|judge evidence' tests/dashboard.test.ts
+npm run dashboard:judge
 ```
 
-Open **http://127.0.0.1:5173/**. No credentials, model calls, scheduler or
-Cloud connection are needed. On a machine with completed evidence, select a
-shift. Start at **Overview → View verification evidence**, compare Primary with
-Alternative, then open **Code Quality** to see what the gate actually covers.
-**Mutation Explorer** groups repeated trials; **Agent Workflow** and **Execution
-Timeline** show what was reserved and when. **Morning Report** prints, saves to
-PDF via the browser, or downloads a sanitized Markdown or JSON copy.
+Open **http://127.0.0.1:5173/**. Stop any other dashboard on that port first;
+Ctrl-C stops the preview. Look for **Reviewed historical snapshot** in the
+sidebar. This builds the normal UI and reads only the pinned [public evidence](docs/overnight.json),
+not local runs or an arbitrary export. Missing or modified evidence fails closed.
+The three checks compare the original log with the dashboard, reconcile the
+published results and test isolation from local runs. The original log is used
+by the tests, **not** served by the dashboard.
 
-A fresh checkout has **no run data**. The empty state is intentional. To inspect
-an existing run, restore only its published artifacts from a trusted archive in
-a fresh checkout, preserving the paths and permissions below. Do not copy private
-Omega state or overwrite an existing run. Restart the dashboard after loading
-artifacts. There is no simulated shift or automatic scheduler startup.
+1. **Overview → View verification evidence**: switch between Primary and
+   Alternative. Compare *Mutant + generated test* across all three repetitions.
+2. **Mutation Explorer**: filter by `isolation`, open `11a0af6ebf7e836999dc`
+   and expand an observation. **Execution Timeline**: filter by the associated
+   job ID to see both handoffs. **Agent Workflow** shows reservations, not
+   proof that every external request succeeded.
+3. **Code Quality**: compare the saved analysis revision with the missing
+   workflow revision. **Morning Report** offers a derived brief and JSON, not
+   the original Markdown or raw execution logs.
+
+### Recorded results, not a simulation
+
+Live-origin shift `f662dddd75326b8297ffcca6efd45591` ran from
+`2026-12-21T21:23:50.842Z` to `2026-12-22T03:33:51.066Z`. Its 6h 10m of
+operating time included **5h 59m 22s of scheduled idle time**, 10m 4.709s of
+mutation audits, 22.480s of agent and verification activity and 10.805s of
+other overhead. It did not spend six hours calling models.
+
+| What to check | Recorded evidence |
+|---|---|
+| Execution | 37 rounds × 7 targets, 259 scheduled, 259 completed, 0 pending, 1,309 events, 0 workflow failures, 0 recorded restarts |
+| Mutation observations | 2,183 total = 59 distinct IDs + 2,124 repeats |
+| Outcomes | 185 detected, 518 survived, 1,480 inconclusive (`ERROR`) |
+| Detection among conclusive observations | 185 / (185 + 518) = 26.32%; not source coverage or a unique-ID score |
+| Survived at least once | 14 distinct IDs: 1 verified regression gap and 13 unresolved, not 14 confirmed bugs |
+| Reservations | 3/8 model calls (Scout 1, Reviewer 2); 2/4 supervised author calls |
+
+### Why one green test missed the change
+
+Mutation `11a0af6ebf7e836999dc` in [`validate_selection`](engine/isolation.py#L68)
+changed `tests.suffix != ".py"` to `tests.suffix == ".py"`. The [existing
+isolation fixture](tests/test_isolation.py#L8) selects a **directory**. So did the
+primary proposal. For a directory, `not (root / tests).is_dir()` is false, so
+Python skips the suffix comparison. Both versions pass. The alternative selected
+an **individual Python test file**: the original accepts it; the mutant rejects it.
+
+The independent verifier repeated each row **three times** with the same result.
+“Augmented” means existing tests plus the proposed test. An expected failure must
+hit the intended assertion, not just crash the process.
+
+| Scenario | Expected | Primary: directory | Alternative: file |
+|---|---|---|---|
+| Original + existing | Pass | Pass | Pass |
+| Mutant + existing | Pass | Pass | Pass |
+| Original + generated | Pass | Pass | Pass |
+| Mutant + generated | Assertion failure | Pass (missed) | Assertion failure |
+| Original + augmented | Pass | Pass | Pass |
+| Mutant + augmented | Assertion failure | Pass (missed) | Assertion failure |
+| **Matched checks** | **18 per proposal** | **12/18 · INCONCLUSIVE** | **18/18 · VERIFIED** |
+
+This demonstrates a test gap, not a defect in the original implementation.
+Review the intended behavior, readability and maintenance cost before adopting a
+proposal. No generated test was installed.
+
+### SonarQube: commit quality versus release readiness
+
+The **post-run** SonarQube Cloud observation retrieved at
+`2026-12-23T01:54:48.165Z` matched clean HEAD
+`2f90e8dfb0332791dc177ce036c396a5edbc92b2`. Gate **PASSED**, release
+**NEEDS_REVIEW**. The branch measures reported zero bugs, vulnerabilities and
+code smells, A ratings for reliability, security and maintainability, and 0%
+duplication. **Cloud coverage was unavailable**, not zero. The integration
+checks the analysis revision against local HEAD and rechecks the branch analysis;
+release readiness also considers workflow completeness and findings. The shift predates Git binding:
+there was no embedded completion check or Sonar event. The later gate does not
+certify the overnight source, this evidence package or today's branch. The
+verified gap, unresolved survivors and inconclusive observations require review.
+
+## Public evidence
+
+| File | Provenance and purpose |
+|---|---|
+| [events.jsonl](runs/nightshift/f662dddd75326b8297ffcca6efd45591/events.jsonl) | **Original, unchanged** live execution log. One line per event: shift ID, mode, UTC, stage, result, duration and job ID. No redactions. |
+| [docs/overnight.json](docs/overnight.json) | **Derived, reviewed** dashboard v1 projection. Includes mutation histories, proposal matrices, agent handoffs, timeline and one separate quality supplement. It is not the original ledger. |
+
+The [projection](dashboard/project.ts) checked the original ledger, stage order,
+matched source metadata, both receipts and the saved post-run report. The
+archive pins the clean-checkout observation above, not whichever report happens
+to be newest on a developer's machine. A later local observation of the same
+commit recorded a dirty tree; it is not the source of this snapshot. The event
+projection moves the constant shift ID and mode out of each row. The judge test
+restores those fields and compares every entry in order with the original log.
+
+The **Morning Report** page renders a brief from these fields. The original
+Markdown, raw job ledger, generated test bodies and private state are not shipped.
+The archive uses two-space indentation and a final LF. Inspect `shifts[0].events`, `mutations[].history`,
+`investigations[0].{primary,alternative}.matrix` and `supplement`. Join on
+`jobId` and mutation ID; receipt references identify the originals, not links
+to downloadable files. The judge tests recount observations, check matrix
+outcomes and revalidate the saved quality decision without private inputs.
+
+SHA-256 of `docs/overnight.json` (also checked at startup):
+`032d52716c16381a6a1198b2388951c8e51058a638356c8016ca42162c3daaa5`.
+Verify both files from the checkout root (`sha256sum` also works on Linux):
+
+```sh
+shasum -a 256 docs/overnight.json runs/nightshift/f662dddd75326b8297ffcca6efd45591/events.jsonl
+```
+
+The original log SHA-256 is `0300973ff5729775afdeddc759944832f4a1eaf4ecfff0b478a7c4651aca30b3`.
+
+<details>
+<summary>Full source SHA-256 manifest (only events.jsonl is distributed verbatim)</summary>
+
+```text
+374fbf9155f34ac6516d3dc653b1dc24c29f19055d6fbd98abb5c0a6aa870ec1  summary.json
+0300973ff5729775afdeddc759944832f4a1eaf4ecfff0b478a7c4651aca30b3  events.jsonl
+68bfcf13c0ba71db293055237c995feae89599afc8ebfd41ead11c08c8fb6a8f  morning-report.md
+3830d088275510c790743cb4310038da84631786656cfb42652ce4159210d46a  repair-tirion.json
+4d5024d11f1a9593398aa46b658af2c2285f1760683d29ef80536b8fc471f366  repair-tirion-alternative.json
+eea6a53905ba714eb70affe3ecf9986466a3f0decd65be03b93649d74f364d3a  post-run quality.json
+```
+
+</details>
+
+## Known limitations
+
+The projection preserves public IDs, UTC timestamps, relative source locations,
+selected comparisons, outcomes and timing. It excludes raw reports, generated
+code, prompts, responses, credentials and Omega checkpoints. This is a way to
+inspect recorded evidence, not rerun the experiment or independently authenticate
+its origin. The digest checks for changes relative to this checkout; it is not a
+signature. For your own local evidence use [developer mode](#dashboard-operation-and-evidence-boundary).
 
 ## Mutation testing and Omega review
 
@@ -43,6 +183,51 @@ case. Independent verification and overnight scheduling are separate stages.
 alongside, not in place of, the regression evidence.
 
 ## Architecture
+
+**Tirion** was the primary coding agent for development, including the dashboard,
+evidence checks and regression tests. **Omega** is the actual runtime for Scout
+and Reviewer. At execution time, Tirion also acts as a supervised Author; it
+does not decide whether its own test worked.
+
+```mermaid
+flowchart TD
+    S[Durable scheduler] --> A[Isolated Python mutation audits]
+    A -->|Eligible survivor| B[Omega Scout]
+    B --> C[Omega Reviewer]
+    C --> D[Supervised Tirion Author]
+    D --> V[Independent Python verifier]
+    V -->|Eligible retry within budget| C
+    S <-->|Queue, IDs and reservations| K[(Private checkpoint)]
+    K -->|Resume unfinished work| S
+    A --> L[Shift ledger and events]
+    V --> L
+    L --> P[Validated evidence projection]
+    Q[SonarQube Cloud analysis] --> R[Revision check and release policy]
+    L --> R
+    R --> P
+    P --> H[Reviewed archive and original log cross-check]
+    H --> U[Loopback dashboard and morning report]
+```
+
+### Separate recovery demo
+
+The overnight log records **zero restarts**. To demonstrate recovery separately,
+after [developer setup](#setup) run these [isolated process tests](tests/nightshift.test.ts#L136):
+
+```sh
+node --test --test-name-pattern='SIGKILL' tests/nightshift.test.ts
+```
+
+These tests actually kill a child process in a disposable project, with offline
+model transport, scripted authoring and an accelerated clock. One checks the
+same shift ID under a new PID, unchanged completed jobs, calls and receipts.
+The other interrupts Reviewer and checks that the audit, Scout decision and
+charged reservation survive. The scheduler persists job identities and budgets
+before external calls, locks out a second writer and resumes unfinished work.
+Unpublished work may repeat; a reserved call is not proof of a response. This is
+process-crash evidence, not a power-loss test or a restart of the live shift.
+
+### Implementation details
 
 1. **Selection and isolation** — `engine/runner.py` accepts one explicit target
    and test path. `engine/isolation.py` takes a filtered snapshot. Each baseline,
@@ -568,7 +753,15 @@ does not trigger scans, upload coverage or change quality rules or gates.
 
 ## Dashboard operation and evidence boundary
 
+Unlike `dashboard:judge`, the following developer commands **never** fall back
+to the bundled archive. A fresh checkout has only the public log, not a full
+local shift directory: discovery counts it as incomplete and cannot display a
+local shift. Use `npm run dashboard:judge` for the reviewed snapshot. Follow
+[Setup](#setup) for Python-backed source metadata.
+
 ```sh
+# Development: watch UI builds and serve local evidence. Stop with Ctrl-C.
+npm run dashboard:dev
 # Build UI assets only; preview reads local evidence at startup.
 npm run dashboard:build
 npm run dashboard:preview
@@ -635,8 +828,8 @@ metadata before sharing any download. Do not expose the service externally.
 
 ## Verify locally
 
-Judge and developer reproduction from a clean checkout (offline, no model or
-Cloud credentials required):
+Full developer validation after [Setup](#setup) (offline, no model or Cloud
+credentials required). For the Node-only archive review, use the judge quick start above:
 
 ```sh
 git diff --check
